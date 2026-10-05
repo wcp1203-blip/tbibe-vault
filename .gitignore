@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Secrets and key material: never commit, test shares included
+.env
+.env.*
+!.env.example
+*.share
+*.key
+*.pem
+secrets/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

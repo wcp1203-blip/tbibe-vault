@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tbibe"
-version = "0.0.1"
+version = "0.1.0"
 description = "Threshold blind identity-based encryption (research prototype, not audited)"
 requires-python = ">=3.11"
 dependencies = ["py_ecc>=8", "cryptography>=42"]

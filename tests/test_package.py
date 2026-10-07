@@ -2,4 +2,4 @@ import tbibe
 
 
 def test_version():
-    assert tbibe.__version__ == "0.0.1"
+    assert tbibe.__version__ == "0.1.0"

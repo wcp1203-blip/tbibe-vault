@@ -85,17 +85,22 @@ def obtain_key(
     td: dict[int, int],
     *,
     timeout: float = 10.0,
+    verify: bool | str = True,
     binding_cache: scheme.DualCommitmentCache | None = None,
 ) -> scheme.G1Point:
     """Fetch shares from every authority that has both a tag and an endpoint,
-    and reconstruct sk_ID. Raises `KeyRetrievalError` below the threshold."""
+    and reconstruct sk_ID. Raises `KeyRetrievalError` below the threshold.
+    `verify` is passed to httpx: a CA bundle path for a private CA."""
     targets = sorted(set(gamma) & set(endpoints))
     if len(targets) < public.k:
         raise KeyRetrievalError(
             f"only {len(targets)} authorities to ask, the threshold is {public.k}"
         )
 
-    with httpx.Client(timeout=timeout) as http, ThreadPoolExecutor(len(targets)) as pool:
+    with (
+        httpx.Client(timeout=timeout, verify=verify) as http,
+        ThreadPoolExecutor(len(targets)) as pool,
+    ):
         futures = [pool.submit(_request_share, http, endpoints[i], i, gamma[i]) for i in targets]
         responses = [r for r in (f.result() for f in futures) if r is not None]
 

@@ -102,10 +102,10 @@ tbibe-vault/
 
 ### 階段 2｜Docker 化（第 4–5 週）→ v0.2.0「一鍵啟動」
 
-- [ ] 每個服務一個 Dockerfile，用 multi-stage build、non-root 使用者
-- [ ] docker compose：3 個機構 + API + 物件儲存 + Nginx
-- [ ] Nginx：反向代理、自簽憑證 HTTPS、金鑰請求限流、上傳大小限制
-- [ ] CI：合併後自動建 image 並推到 GHCR
+- [x] 每個服務一個 Dockerfile，用 multi-stage build、non-root 使用者
+- [x] docker compose：3 個機構 + API + 物件儲存 + Nginx
+- [x] Nginx：反向代理、自簽憑證 HTTPS、金鑰請求限流、上傳大小限制
+- [x] CI：合併後自動建 image 並推到 GHCR
 
 ### 階段 3｜身分驗證與前端（第 6 週）→ v0.3.0
 

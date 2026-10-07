@@ -20,8 +20,37 @@ pytest
 | --- | --- |
 | `tbibe/` | 密碼學核心：TB-IBE 協定（`scheme`）、混合加密（`hybrid`）、配對與序列化（`primitives`） |
 | `services/authority/` | 金鑰機構（FastAPI）：驗 ICA 簽章後發盲化的私鑰碎片 |
+| `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
 | `client/` | 客戶端：向各機構取碎片，在本機組合私鑰 |
+
+## 用 Docker 啟動整套服務
+
+需要 Docker 與已安裝本專案的 Python 環境（見「開發」）。第一次先產生開發用的金鑰材料：
+
+```bash
+python deploy/compose/setup.py
+```
+
+啟動 3 個金鑰機構（門檻 2）、檔案 API、物件儲存與 Nginx：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up --build --wait
+```
+
+只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證）。跑一次完整流程驗證：
+
+```bash
+python deploy/compose/smoke_test.py
+```
+
+停掉一個機構後再跑一次 smoke test，仍然會通過：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml stop authority-2
+```
+
+`setup.py` 產生的東西都在 `deploy/compose/secrets/` 與 `deploy/compose/.env`，已列在 `.gitignore`，只供本機開發使用。
 
 ## 在本機跑一個金鑰機構
 
@@ -41,4 +70,5 @@ uvicorn services.authority.app:app_from_env --factory --port 8001
 
 - [開發時程與版本控制規劃](tbibe-vault-plan.md)
 - [ADR-001：系統架構與威脅模型](docs/adr/001-architecture-and-threat-model.md)
+- [ADR-002：物件儲存用 SeaweedFS](docs/adr/002-object-storage.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)

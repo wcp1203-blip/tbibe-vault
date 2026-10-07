@@ -1,0 +1,9 @@
+# Images only need pyproject.toml and the Python packages.
+*
+!pyproject.toml
+!tbibe/
+!services/
+!client/
+**/__pycache__/
+**/*.py[cod]
+**/Dockerfile

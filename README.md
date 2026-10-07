@@ -14,6 +14,29 @@ ruff check .
 pytest
 ```
 
+## 程式結構
+
+| 路徑 | 內容 |
+| --- | --- |
+| `tbibe/` | 密碼學核心：TB-IBE 協定（`scheme`）、混合加密（`hybrid`）、配對與序列化（`primitives`） |
+| `services/authority/` | 金鑰機構（FastAPI）：驗 ICA 簽章後發盲化的私鑰碎片 |
+| `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
+| `client/` | 客戶端：向各機構取碎片，在本機組合私鑰 |
+
+## 在本機跑一個金鑰機構
+
+```bash
+python -m services.dealer --n 3 --k 2 --out secrets/
+```
+
+`secrets/` 已列在 `.gitignore`。啟動機構前要設定 `AUTHORITY_INDEX`、`AUTHORITY_SHARE_FILE`（例如 `secrets/authority-1.share`）與 `ICA_PUBLIC_KEY`（ICA 的 Ed25519 公鑰，hex），然後：
+
+```bash
+uvicorn services.authority.app:app_from_env --factory --port 8001
+```
+
+完整流程（多個機構、加密、取金鑰、解密、機構故障）見 `tests/test_integration.py`。
+
 ## 文件
 
 - [開發時程與版本控制規劃](tbibe-vault-plan.md)

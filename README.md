@@ -20,6 +20,7 @@ pytest
 | --- | --- |
 | `tbibe/` | 密碼學核心：TB-IBE 協定（`scheme`）、混合加密（`hybrid`）、配對與序列化（`primitives`） |
 | `services/authority/` | 金鑰機構（FastAPI）：驗 ICA 簽章後發盲化的私鑰碎片 |
+| `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
 | `client/` | 客戶端：向各機構取碎片，在本機組合私鑰 |
 

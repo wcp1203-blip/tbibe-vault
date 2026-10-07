@@ -12,10 +12,11 @@ dependencies = ["py_ecc>=8", "cryptography>=42"]
 [project.optional-dependencies]
 services = ["fastapi>=0.115", "uvicorn>=0.30"]
 client = ["httpx>=0.27"]
+api = ["fastapi>=0.115", "uvicorn>=0.30", "boto3>=1.35"]
 dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "fastapi>=0.115", "uvicorn>=0.30"]
 
 [tool.setuptools]
-packages = ["tbibe", "services", "services.authority", "client"]
+packages = ["tbibe", "services", "services.authority", "services.api", "client"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

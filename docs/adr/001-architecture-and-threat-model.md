@@ -35,7 +35,11 @@ TB-IBE Vault 是一個加密檔案分享平台。寄件者用收件者的 email 
 
 ### 4. 混合加密
 
-每個檔案產生一把隨機的 AES-256-GCM 金鑰加密檔案本體，再用 IBE 以收件者 email 加密這把金鑰。
+每個檔案用一把隨機的 AES-256-GCM 金鑰加密檔案本體，再用 IBE 以收件者 email 保護這把金鑰。
+
+`Encrypt` 的明文必須是 GT 元素，所以實作上是抽一個隨機的 GT 元素 M = e(g1, g2)^s，用 IBE 加密 M，再以 HKDF-SHA256 從 M 的序列化結果導出 AES 金鑰。封裝格式為 `TBV1 | C1 | C2 | nonce | AES-GCM 密文`，標頭（含 C1、C2）作為 AES-GCM 的 associated data 一併驗證。見 `tbibe/hybrid.py`。
+
+- 考慮過的選項：KEM 形式，直接用 e(H(ID), Y)^r 導出金鑰、不送 C2。密文少 576 bytes，但偏離論文定義的 `Encrypt`。
 
 ### 5. 配對函式庫用 py_ecc（BLS12-381）
 
@@ -68,5 +72,4 @@ TB-IBE Vault 是一個加密檔案分享平台。寄件者用收件者的 email 
 
 ## 待決定
 
-- 混合加密的金鑰導出：`tbibe.scheme.encrypt` 的明文是 GT 元素，階段 1 要決定如何從隨機 GT 元素導出 AES-256-GCM 金鑰（例如對序列化結果做 HKDF）。
 - 盲化標籤沒有效期，也沒有綁定機構編號。階段 1 的機構 API 照論文協定只驗簽，不加這兩項：重送標籤只會拿到同一個 μ_i，沒有 td_i 無法去盲。是否加上效期（配合帳號停用）留到階段 3 做身分驗證服務時決定。

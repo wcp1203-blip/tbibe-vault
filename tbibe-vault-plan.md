@@ -89,8 +89,8 @@ tbibe-vault/
 
 - [ ] 學 Git 基礎：clone、branch、commit、push、PR、merge
 - [ ] 建 repo、開 GitHub Projects 看板、設定 main 分支保護
-- [ ] 把現有 TBIBE 程式整理成 `tbibe/` 套件，補上 pytest 單元測試
-- [ ] 第一個 GitHub Actions：PR 時自動跑測試
+- [x] 把現有 TBIBE 程式整理成 `tbibe/` 套件，補上 pytest 單元測試
+- [x] 第一個 GitHub Actions：PR 時自動跑測試
 - [ ] 寫 ADR-001：系統架構與威脅模型（防的是誰、不防什麼）
 
 ### 階段 1｜核心服務（第 2–3 週）→ v0.1.0「本機可跑」

@@ -18,3 +18,4 @@ pytest
 
 - [開發時程與版本控制規劃](tbibe-vault-plan.md)
 - [ADR-001：系統架構與威脅模型](docs/adr/001-architecture-and-threat-model.md)
+- [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)

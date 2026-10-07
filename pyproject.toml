@@ -7,7 +7,7 @@ name = "tbibe"
 version = "0.0.1"
 description = "Threshold blind identity-based encryption (research prototype, not audited)"
 requires-python = ">=3.11"
-dependencies = ["py_ecc>=7"]
+dependencies = ["py_ecc>=8", "cryptography>=42"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]

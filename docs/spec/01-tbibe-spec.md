@@ -51,16 +51,10 @@ Precompute all `n` pairs `(v_i, w_i)` once at setup. This is the deliberate
 trade: a one-time `O(n)` setup cost buys `O(1)`-per-share lookups on every
 later key request.
 
-**Expose this as a flag: `KGC.Setup(..., precompute_vk: bool)`.**
-
-- `precompute_vk=True` (the scheme as specified): `v_i` and `w_i` are
-  derived once at setup and looked up thereafter
-- `precompute_vk=False` (counterfactual): `v_i` and `w_i` are derived on
-  demand inside every key-issuing request
-
-The paper claims the one-time setup cost is amortised away after a small
-number of users. That claim is only measurable if the counterfactual exists
-in code. The amortisation experiment in `04-benchmark-spec.md` runs both.
+The benchmark this spec was written for also had a `precompute_vk=False`
+counterfactual (derive `v_i`, `w_i` on every request). It is not part of the
+scheme and is not carried into this package: the user must check shares
+against the *published* `VK_KGC` / `W_KGC`.
 
 ### `ICA.Cert(ID, I, ik_ICA) -> (Gamma, TD)`
 
@@ -89,7 +83,7 @@ if Verify(vk_ICA, u_i, sigma_i) fails: return bot
 mu_i = u_i^{SK_i}                # in G1
 ```
 
-The KGC holds no per-user state between requests.
+The KGC holds no per-user state between requests. It replies with `mu_i` only.
 
 ### `ObtainKey` (user side)
 

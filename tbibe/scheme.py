@@ -47,12 +47,11 @@ class PublicParams:
 @dataclass(frozen=True)
 class SetupResult:
     pk: PublicParams
-    vk: dict[int, G2Point]         # v_i = g2^{SK_i}; empty unless precompute_vk
-    wk: dict[int, G1Point]         # w_i = g1^{SK_i}; empty unless precompute_vk
+    vk: dict[int, G2Point]         # VK_KGC: v_i = g2^{SK_i}, published
+    wk: dict[int, G1Point]         # W_KGC: w_i = g1^{SK_i}, published
     sk_shares: dict[int, int]      # SK_i, held by key server i
     n: int
     k: int
-    precompute_vk: bool
 
 
 @dataclass(frozen=True)
@@ -64,12 +63,13 @@ class CertTag:
 
 @dataclass(frozen=True)
 class ShareResponse:
-    """Key server i's reply to a key-issuing request."""
+    """Key server i's reply to a key-issuing request: M_KGC,i = mu_i.
+
+    The server sends nothing else. The user checks mu_i against the
+    published v_i/w_i, never against values supplied in the reply.
+    """
     index: int
-    u_i: G1Point
     mu_i: G1Point
-    v_i: G2Point
-    w_i: G1Point
 
 
 @dataclass(frozen=True)
@@ -107,14 +107,8 @@ def ica_setup() -> tuple[Ed25519PrivateKey, Ed25519PublicKey]:
     return sk, pk
 
 
-def kgc_setup(n: int, k: int, precompute_vk: bool = True) -> SetupResult:
-    """KGC.Setup(PP, n, k) -> (Y, VK_KGC, W_KGC, {SK_i}).
-
-    `precompute_vk=True` (the scheme as specified): v_i/w_i are derived once
-    here and looked up thereafter -- a one-time O(n) cost.
-    `precompute_vk=False` (the counterfactual): v_i/w_i are not stored here
-    at all; `get_vi_wi`/`issue_key` derive them fresh on every request.
-    """
+def kgc_setup(n: int, k: int) -> SetupResult:
+    """KGC.Setup(PP, n, k) -> (Y, VK_KGC, W_KGC, {SK_i})."""
     if not (1 <= k <= n):
         raise ValueError(f"require 1 <= k <= n, got k={k}, n={n}")
 
@@ -143,24 +137,11 @@ def kgc_setup(n: int, k: int, precompute_vk: bool = True) -> SetupResult:
 
     vk: dict[int, G2Point] = {}
     wk: dict[int, G1Point] = {}
-    if precompute_vk:
-        for i in range(1, n + 1):
-            vk[i] = pr.scalar_mult_G2(g2, sk_shares[i])
-            wk[i] = pr.scalar_mult_G1(g1, sk_shares[i])
+    for i in range(1, n + 1):
+        vk[i] = pr.scalar_mult_G2(g2, sk_shares[i])
+        wk[i] = pr.scalar_mult_G1(g1, sk_shares[i])
 
-    return SetupResult(
-        pk=pk, vk=vk, wk=wk, sk_shares=sk_shares, n=n, k=k, precompute_vk=precompute_vk
-    )
-
-
-def get_vi_wi(setup: SetupResult, i: int) -> tuple[G2Point, G1Point]:
-    """v_i, w_i for server i: an O(1) lookup if precompute_vk=True, else
-    derived fresh from SK_i -- exactly the cost the one-time setup buys
-    away. Called by `issue_key` on every request when precompute_vk=False."""
-    if setup.precompute_vk:
-        return setup.vk[i], setup.wk[i]
-    sk_i = setup.sk_shares[i]
-    return pr.scalar_mult_G2(pr.G2, sk_i), pr.scalar_mult_G1(pr.G1, sk_i)
+    return SetupResult(pk=pk, vk=vk, wk=wk, sk_shares=sk_shares, n=n, k=k)
 
 
 # ---------------------------------------------------------------------------
@@ -199,10 +180,8 @@ def issue_key(
     The KGC holds no per-user state between requests."""
     if not pr.ed25519_verify(vk_ICA, pr.serialize_G1(tag.u_i), tag.sigma_i):
         return None
-    sk_i = setup.sk_shares[i]
-    mu_i = pr.scalar_mult_G1(tag.u_i, sk_i)
-    v_i, w_i = get_vi_wi(setup, i)
-    return ShareResponse(index=i, u_i=tag.u_i, mu_i=mu_i, v_i=v_i, w_i=w_i)
+    mu_i = pr.scalar_mult_G1(tag.u_i, setup.sk_shares[i])
+    return ShareResponse(index=i, mu_i=mu_i)
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +221,9 @@ class DualCommitmentCache:
 
 def obtain_key(
     pk: PublicParams,
+    vk: dict[int, G2Point],
+    wk: dict[int, G1Point],
+    gamma: dict[int, CertTag],
     responses: Sequence[ShareResponse],
     td: dict[int, int],
     k: int,
@@ -249,20 +231,28 @@ def obtain_key(
 ) -> G1Point | None:
     """ObtainKey: verify each share, discard failures, reconstruct sk_ID.
 
+    `vk`/`wk` are the published VK_KGC/W_KGC and `gamma` the user's own
+    tags; a reply for an unknown or repeated server index is discarded.
+
     `binding_cache=None` runs the dual-commitment check per request (the
     default, always-correct path); passing a `DualCommitmentCache` reuses a
     cached result across calls for the same server index.
     """
     accepted: list[ShareResponse] = []
+    seen: set[int] = set()
     for r in responses:
-        if not share_verify(pk, r.u_i, r.mu_i, r.v_i):
+        i = r.index
+        if i in seen or i not in vk or i not in wk or i not in gamma or i not in td:
+            continue
+        if not share_verify(pk, gamma[i].u_i, r.mu_i, vk[i]):
             continue
         if binding_cache is not None:
-            binding_ok = binding_cache.check(pk, r.index, r.v_i, r.w_i)
+            binding_ok = binding_cache.check(pk, i, vk[i], wk[i])
         else:
-            binding_ok = dual_commitment_check(pk, r.v_i, r.w_i)
+            binding_ok = dual_commitment_check(pk, vk[i], wk[i])
         if not binding_ok:
             continue
+        seen.add(i)
         accepted.append(r)
 
     if len(accepted) < k:
@@ -279,7 +269,7 @@ def obtain_key(
         y_raw = term_y if y_raw is None else pr.add_G1(y_raw, term_y)
 
         exponent = pr.mod_mul(lam, td[r.index])
-        term_d = pr.scalar_mult_G1(r.w_i, exponent)
+        term_d = pr.scalar_mult_G1(wk[r.index], exponent)
         D = term_d if D is None else pr.add_G1(D, term_d)
 
     return pr.add_G1(y_raw, pr.neg_G1(D))

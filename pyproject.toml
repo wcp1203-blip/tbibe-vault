@@ -10,10 +10,11 @@ requires-python = ">=3.11"
 dependencies = ["py_ecc>=8", "cryptography>=42"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+services = ["fastapi>=0.115", "uvicorn>=0.30"]
+dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "fastapi>=0.115", "uvicorn>=0.30"]
 
 [tool.setuptools]
-packages = ["tbibe"]
+packages = ["tbibe", "services", "services.authority"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

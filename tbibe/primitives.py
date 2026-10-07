@@ -346,3 +346,17 @@ def deserialize_Zp(data: bytes) -> int:
     if len(data) != ZP_BYTES:
         raise ValueError(f"Zp encoding must be {ZP_BYTES} bytes, got {len(data)}")
     return int.from_bytes(data, "big")
+
+
+# ---------------------------------------------------------------------------
+# Subgroup membership (for points received from an untrusted party)
+# ---------------------------------------------------------------------------
+
+def in_subgroup_G1(P: G1Point) -> bool:
+    """True iff P lies in the order-p subgroup. Decompression only puts a
+    point on the curve; this rules out the cofactor components."""
+    return _b.is_inf(_b.multiply(P, curve_order))
+
+
+def in_subgroup_G2(P: G2Point) -> bool:
+    return _b.is_inf(_b.multiply(P, curve_order))

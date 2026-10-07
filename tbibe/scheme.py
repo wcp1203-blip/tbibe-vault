@@ -173,15 +173,22 @@ def ica_cert(
 # IssueKey (KGC side, one key server at a time)
 # ---------------------------------------------------------------------------
 
+def issue_share(
+    sk_i: int, i: int, tag: CertTag, vk_ICA: Ed25519PublicKey
+) -> ShareResponse | None:
+    """IssueKey as key server i runs it, holding only its own SK_i: verifies
+    the ICA signature, returns None (bot) on failure. The KGC holds no
+    per-user state between requests."""
+    if not pr.ed25519_verify(vk_ICA, pr.serialize_G1(tag.u_i), tag.sigma_i):
+        return None
+    return ShareResponse(index=i, mu_i=pr.scalar_mult_G1(tag.u_i, sk_i))
+
+
 def issue_key(
     setup: SetupResult, i: int, tag: CertTag, vk_ICA: Ed25519PublicKey
 ) -> ShareResponse | None:
-    """IssueKey: verifies the ICA signature, returns None (bot) on failure.
-    The KGC holds no per-user state between requests."""
-    if not pr.ed25519_verify(vk_ICA, pr.serialize_G1(tag.u_i), tag.sigma_i):
-        return None
-    mu_i = pr.scalar_mult_G1(tag.u_i, setup.sk_shares[i])
-    return ShareResponse(index=i, mu_i=mu_i)
+    """`issue_share` for server i of an in-process `SetupResult`."""
+    return issue_share(setup.sk_shares[i], i, tag, vk_ICA)
 
 
 # ---------------------------------------------------------------------------

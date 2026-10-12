@@ -20,7 +20,7 @@ pytest
 | --- | --- |
 | `tbibe/` | 密碼學核心：TB-IBE 協定（`scheme`）、混合加密（`hybrid`）、配對與序列化（`primitives`） |
 | `services/authority/` | 金鑰機構（FastAPI）：驗 ICA 簽章後發盲化的私鑰碎片 |
-| `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰 |
+| `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰；每個請求都要帶 session token，只有收件者能列出與下載 |
 | `services/auth/` | 身分驗證服務（FastAPI）：GitHub OAuth 登入，並擔任 ICA 替登入者自己的 email 簽發盲化標籤 |
 | `services/session.py` | session token 的簽發與驗證（Ed25519），身分驗證服務簽、檔案 API 驗 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
@@ -93,4 +93,5 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 - [開發時程與版本控制規劃](tbibe-vault-plan.md)
 - [ADR-001：系統架構與威脅模型](docs/adr/001-architecture-and-threat-model.md)
 - [ADR-002：物件儲存用 SeaweedFS](docs/adr/002-object-storage.md)
+- [ADR-003：檔案 API 的身分驗證與下載權限](docs/adr/003-file-api-authentication.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)

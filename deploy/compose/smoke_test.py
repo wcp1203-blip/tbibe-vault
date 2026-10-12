@@ -4,8 +4,10 @@
 
 Two users sign in through the identity service, one sends the other a file,
 and the recipient lists it, gets their key from the authorities and decrypts
-it -- all with the same client code the `tbibe-vault` command uses. Nothing
-here holds a signing key: tokens and tags come from the identity service.
+it -- all with the same client code the `tbibe-vault` command uses. The
+recipient then signs in as a browser would and reads the same list through
+the web frontend's requests. Nothing here holds a signing key: tokens and
+tags come from the identity service.
 
 Signing in needs the simulated OAuth provider (`fake_github.py`), which is
 what `setup.py` configures unless it was given a real GitHub OAuth App.
@@ -25,6 +27,7 @@ import httpx
 
 from client import keys, vault
 from client.login import receive_token
+from services import session
 from services.auth.app import STATE_COOKIE
 
 HERE = Path(__file__).resolve().parent
@@ -33,35 +36,74 @@ BASE = "https://localhost:8443"
 FAKE_PROVIDER_HOST = "fake-github"
 
 
+def _finish_login(config: vault.Config, name: str, login_url: str) -> httpx.Response:
+    """Play the browser from `login_url` to the identity service's final
+    redirect, signing in as <name>@example.com."""
+    to_provider = httpx.get(login_url, verify=config.verify)
+    authorize = urlsplit(to_provider.headers["location"])
+    if authorize.hostname != FAKE_PROVIDER_HOST:
+        raise RuntimeError(
+            f"the stack signs in through {authorize.hostname}, not the simulated provider"
+        )
+    # The simulated provider has no consent page to visit: its code for an
+    # account is the account's name.
+    state = parse_qs(authorize.query)["state"][0]
+    cookie = SimpleCookie(to_provider.headers["set-cookie"])[STATE_COOKIE].value
+    callback = httpx.get(
+        f"{config.auth_url}/callback",
+        params={"code": name, "state": state},
+        headers={"Cookie": f"{STATE_COOKIE}={cookie}"},
+        verify=config.verify,
+    )
+    if callback.status_code != 302:
+        raise RuntimeError(f"sign-in as {name} refused: {callback.status_code} {callback.text}")
+    return callback
+
+
 def _sign_in(config: vault.Config, name: str) -> str:
     """A session token for <name>@example.com, obtained the way the CLI
     does, with this function playing the browser."""
 
     def browser(login_url: str) -> None:
-        to_provider = httpx.get(login_url, verify=config.verify)
-        authorize = urlsplit(to_provider.headers["location"])
-        if authorize.hostname != FAKE_PROVIDER_HOST:
-            print(f"the stack signs in through {authorize.hostname}, not the simulated provider")
-            return
-        # The simulated provider has no consent page to visit: its code for
-        # an account is the account's name.
-        state = parse_qs(authorize.query)["state"][0]
-        cookie = SimpleCookie(to_provider.headers["set-cookie"])[STATE_COOKIE].value
-        callback = httpx.get(
-            f"{config.auth_url}/callback",
-            params={"code": name, "state": state},
-            headers={"Cookie": f"{STATE_COOKIE}={cookie}"},
-            verify=config.verify,
-        )
-        if callback.status_code != 302:
-            print(f"sign-in as {name} was refused: {callback.status_code} {callback.text}")
-            return
-        httpx.get(callback.headers["location"])
+        try:
+            httpx.get(_finish_login(config, name, login_url).headers["location"])
+        except Exception as exc:
+            print(f"browser: {exc!r}")
 
     def open_browser(login_url: str) -> None:
         threading.Thread(target=browser, args=(login_url,), daemon=True).start()
 
     return receive_token(config.auth_url, open_browser=open_browser, timeout=30)
+
+
+def _check_web(config: vault.Config, name: str, expected_file_id: str) -> None:
+    """The frontend is served, and its requests work on the session cookie."""
+    with httpx.Client(base_url=BASE, verify=config.verify, timeout=30) as http:
+        page = http.get("/")
+        assert page.status_code == 200 and "TB-IBE Vault" in page.text, "frontend is not served"
+        assert "default-src 'self'" in page.headers.get("content-security-policy", "")
+        for asset in ("/app.js", "/style.css"):
+            assert http.get(asset).status_code == 200, f"{asset} is not served"
+        assert http.get("/auth/session").status_code == 401
+
+        landed = _finish_login(config, name, f"{config.auth_url}/login")
+        assert landed.headers["location"] == "/", "browser login does not land on the frontend"
+        # Two Set-Cookie headers come back: the session, and the spent state.
+        issued = next(
+            h for h in landed.headers.get_list("set-cookie") if h.startswith(session.COOKIE)
+        )
+        cookie = SimpleCookie(issued)[session.COOKIE].value
+        as_browser = {"Cookie": f"{session.COOKIE}={cookie}"}
+
+        who = http.get("/auth/session", headers=as_browser)
+        assert who.json() == {"identity": f"{name}@example.com"}, who.text
+        listed = http.get("/api/files", headers=as_browser)
+        assert expected_file_id in {f["id"] for f in listed.json()}, "file is not listed"
+        assert http.get(f"/api/files/{expected_file_id}", headers=as_browser).status_code == 200
+        upload = http.post(
+            "/api/files", content=b"", headers=as_browser | {"X-Recipient": "a@example.com"}
+        )
+        assert upload.status_code == 401, "the session cookie was accepted for an upload"
 
 
 def main() -> None:
@@ -93,6 +135,9 @@ def main() -> None:
         pass
     else:
         raise AssertionError("someone other than the recipient downloaded the file")
+
+    _check_web(config, "alice", sent["id"])
+    print("alice sees the file through the web frontend's requests")
 
     with httpx.Client(base_url=BASE, verify=config.verify, timeout=30) as http:
         anonymous = http.post("/api/files", content=b"", headers={"X-Recipient": "a@example.com"})

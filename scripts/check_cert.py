@@ -17,53 +17,16 @@ from __future__ import annotations
 
 import argparse
 import sys
-import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from client.login import LoginError, receive_token  # noqa: E402
 from services import session  # noqa: E402
 from services.auth.app import load_signing_key  # noqa: E402
 from tbibe import primitives as pr  # noqa: E402
-
-
-def receive_token(auth_url: str, timeout: float) -> str:
-    """Run the CLI login flow and return the token handed to the loopback port."""
-    received: list[str] = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            url = urlparse(self.path)
-            token = parse_qs(url.query).get("token", [""])[0]
-            if url.path != "/callback" or not token:
-                self.send_error(404)
-                return
-            received.append(token)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write("登入完成，可以關掉這個分頁。".encode())
-
-        def log_message(self, *args: object) -> None:
-            # The default log line contains the token.
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    server.timeout = timeout
-    login_url = f"{auth_url}/login?cli_port={server.server_port}"
-    print(f"在瀏覽器完成登入：{login_url}", flush=True)
-    webbrowser.open(login_url)
-    try:
-        server.handle_request()
-    finally:
-        server.server_close()
-    if not received:
-        sys.exit(f"FAIL  {timeout:.0f} 秒內沒有收到 token")
-    return received[0]
 
 
 def main() -> None:
@@ -78,7 +41,10 @@ def main() -> None:
     vk_ica = load_signing_key(args.ica_key_file).public_key()
     vk_session = load_signing_key(args.session_key_file).public_key()
 
-    token = receive_token(auth_url, args.timeout)
+    try:
+        token = receive_token(auth_url, timeout=args.timeout)
+    except LoginError as exc:
+        sys.exit(f"FAIL  {exc}")
     email = session.verify(vk_session, token)
     if email is None:
         sys.exit("FAIL  session token 的簽章無效或已過期")

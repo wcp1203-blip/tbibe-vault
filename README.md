@@ -24,7 +24,7 @@ pytest
 | `services/auth/` | 身分驗證服務（FastAPI）：GitHub OAuth 登入，並擔任 ICA 替登入者自己的 email 簽發盲化標籤 |
 | `services/session.py` | session token 的簽發與驗證（Ed25519），身分驗證服務簽、檔案 API 驗 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
-| `client/` | 客戶端：向各機構取碎片，在本機組合私鑰 |
+| `client/` | 客戶端與命令列工具 `tbibe-vault`：登入、加密上傳、取碎片並在本機組合私鑰、下載解密 |
 
 ## 用 Docker 啟動整套服務
 
@@ -87,6 +87,32 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 ```
 
 瀏覽器開 `/login` 完成 GitHub 登入後會拿到 session token；帶著它 `POST /cert`，取得登入者自己 email 的盲化標籤 (u_i, σ_i) 與 td_i。命令列工具用 `/login?cli_port=N`，token 會轉交到 `http://127.0.0.1:N/callback`。
+
+## 命令列工具
+
+安裝後會有 `tbibe-vault` 指令（或用 `python -m client.cli`）。設定放在 `~/.tbibe-vault/config.json`，可用 `--home` 或 `TBIBE_VAULT_HOME` 換位置：
+
+```json
+{
+  "auth_url": "http://localhost:8002",
+  "api_url": "http://localhost:8000",
+  "authorities": {"1": "http://localhost:8001", "2": "http://localhost:8011", "3": "http://localhost:8021"},
+  "public_params": "public.json",
+  "ca_bundle": "tls.crt"
+}
+```
+
+`public_params` 是 dealer 產生的 `public.json`，`ca_bundle` 只有用自簽憑證時才需要，兩者的路徑都相對於設定檔。
+
+```bash
+tbibe-vault login
+tbibe-vault send report.pdf --to alice@example.com
+tbibe-vault list
+tbibe-vault receive <檔案 id> -o report.pdf
+tbibe-vault logout
+```
+
+`login` 會開瀏覽器走 GitHub 登入，session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
 
 ## 文件
 

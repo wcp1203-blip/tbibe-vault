@@ -1,0 +1,140 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --text: #1c1c1a;
+  --muted: #66665f;
+  --border: #dcdcd6;
+  --accent: #1f5fbf;
+  --notice-bg: #fff6dd;
+  --notice-border: #e3c466;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --surface: #20201e;
+    --text: #ecece8;
+    --muted: #a3a39b;
+    --border: #3a3a36;
+    --accent: #7fb0ff;
+    --notice-bg: #33290f;
+    --notice-border: #806a25;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* The script shows sections by clearing `hidden`; keep it winning over the
+   display values set below. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+
+header, main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding-top: 1.5rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+h1 { margin: 0; font-size: 1.25rem; }
+h2 { margin: 2rem 0 0.75rem; font-size: 1.05rem; }
+
+#account { display: flex; align-items: center; gap: 0.75rem; }
+#identity { color: var(--muted); overflow-wrap: anywhere; }
+
+main { padding-top: 1.5rem; padding-bottom: 3rem; }
+
+button, a.primary {
+  font: inherit;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+a { color: var(--accent); }
+
+a.primary {
+  display: inline-block;
+  padding: 0.6rem 1.2rem;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.note { color: var(--muted); font-size: 0.9rem; }
+
+.notice {
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--notice-border);
+  border-radius: 8px;
+  background: var(--notice-bg);
+}
+
+code {
+  font: 0.85rem/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+th, td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+tr:last-child td { border-bottom: 0; }
+
+/* The command is long (it carries the 64-character id): cut it short on
+   screen rather than widen the page. The copy button gives all of it. */
+.command {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 26rem;
+}
+
+.command code { overflow: hidden; text-overflow: ellipsis; }
+.command button { flex: none; font-size: 0.85rem; }
+
+#error { color: #c0392b; }
+
+@media (max-width: 40rem) {
+  table, tbody, tr, td { display: block; }
+  thead { display: none; }
+  tr { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+  tr:last-child { border-bottom: 0; }
+  td { border: 0; padding: 0.2rem 0.75rem; white-space: normal; }
+  .command { max-width: none; }
+}

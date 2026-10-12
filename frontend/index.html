@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TB-IBE Vault</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>TB-IBE Vault</h1>
+    <div id="account" hidden>
+      <span id="identity"></span>
+      <button id="logout" type="button">登出</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="loading">載入中…</p>
+
+    <section id="signed-out" hidden>
+      <p>加密檔案分享：寄件者用你的 email 加密，只有你能解開。登入後可以看到寄給你的檔案。</p>
+      <a class="primary" href="/auth/login">用 GitHub 登入</a>
+      <p class="note">只會讀取你 GitHub 帳號已驗證的主要 email，用來確認哪些檔案是寄給你的。</p>
+    </section>
+
+    <section id="signed-in" hidden>
+      <div class="notice">
+        <strong>這個網頁不會解密檔案。</strong>
+        這裡下載到的是密文。解密要用命令列工具 <code>tbibe-vault</code>：它向各個金鑰機構取得私鑰碎片，在你的電腦上組合私鑰並解密，私鑰不會經過任何伺服器，也不會經過瀏覽器。
+      </div>
+
+      <h2>寄給你的檔案</h2>
+      <p id="empty" hidden>目前沒有寄給你的檔案。</p>
+      <table id="files" hidden>
+        <thead>
+          <tr><th>上傳時間</th><th>大小</th><th>解密指令</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <h2>怎麼解密</h2>
+      <ol>
+        <li>安裝命令列工具並寫好設定檔（見專案 README 的「命令列工具」）。</li>
+        <li>執行 <code>tbibe-vault login</code>，用同一個 GitHub 帳號登入。</li>
+        <li>複製上表的解密指令執行，把 <code>-o</code> 後面換成你要的檔名。</li>
+      </ol>
+      <p class="note">要寄檔案給別人：<code>tbibe-vault send 檔案 --to 對方的 email</code></p>
+    </section>
+
+    <p id="error" hidden></p>
+  </main>
+</body>
+</html>

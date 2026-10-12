@@ -66,10 +66,12 @@ services:
     environment:
       ICA_KEY_FILE: /run/secrets/ica_key
       SESSION_KEY_FILE: /run/secrets/session_key
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?run deploy/compose/setup.py first}
+      # The .env names are OAUTH_*, not GITHUB_*: the shell environment wins
+      # over .env, and GitHub Actions runners define GITHUB_API_URL.
+      GITHUB_CLIENT_ID: ${OAUTH_CLIENT_ID:?run deploy/compose/setup.py first}
       GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_client_secret
-      GITHUB_WEB_URL: ${GITHUB_WEB_URL:-https://github.com}
-      GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
+      GITHUB_WEB_URL: ${OAUTH_WEB_URL:-https://github.com}
+      GITHUB_API_URL: ${OAUTH_API_URL:-https://api.github.com}
       PUBLIC_URL: https://localhost:8443/auth
       AUTHORITY_COUNT: "3"
     secrets:

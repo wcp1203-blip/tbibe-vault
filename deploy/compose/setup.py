@@ -113,12 +113,12 @@ def _write_github_settings(client_id: str | None, secret_file: Path | None) -> s
     if client_id and secret_file:
         secret = secret_file.read_text("ascii").strip()
         (SECRETS / "github_client_secret").write_text(secret + "\n", "ascii")
-        return f"GITHUB_CLIENT_ID={client_id}\n"
+        return f"OAUTH_CLIENT_ID={client_id}\n"
     (SECRETS / "github_client_secret").write_text(secrets.token_hex(20) + "\n", "ascii")
     return (
-        "GITHUB_CLIENT_ID=fake-github\n"
-        "GITHUB_WEB_URL=http://fake-github:8000\n"
-        "GITHUB_API_URL=http://fake-github:8000\n"
+        "OAUTH_CLIENT_ID=fake-github\n"
+        "OAUTH_WEB_URL=http://fake-github:8000\n"
+        "OAUTH_API_URL=http://fake-github:8000\n"
         "COMPOSE_PROFILES=fake-github\n"
     )
 

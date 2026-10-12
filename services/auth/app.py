@@ -163,12 +163,7 @@ def create_app(settings: Settings) -> FastAPI:
     def cert(
         request: CertRequest | None = None, authorization: str | None = Header(default=None)
     ) -> CertResponse:
-        scheme_name, _, token = (authorization or "").partition(" ")
-        email = (
-            session.verify(session_public_key, token.strip())
-            if scheme_name.lower() == "bearer"
-            else None
-        )
+        email = session.verify_bearer(session_public_key, authorization)
         if email is None:
             raise HTTPException(
                 status_code=401,

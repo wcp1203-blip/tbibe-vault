@@ -72,3 +72,13 @@ def verify(public_key: Ed25519PublicKey, token: str, *, now: float | None = None
     if (time.time() if now is None else now) >= expires_at:
         return None
     return subject
+
+
+def verify_bearer(
+    public_key: Ed25519PublicKey, authorization: str | None, *, now: float | None = None
+) -> str | None:
+    """The subject of the token in an `Authorization: Bearer` header, or None."""
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return verify(public_key, token.strip(), now=now)

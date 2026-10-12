@@ -138,3 +138,20 @@ def test_upload_requires_a_recipient(client):
 def test_unknown_or_malformed_ids_are_not_found(client):
     for file_id in ("0" * 64, "abc", "A" * 64, "..%2f" * 8):
         assert client.get(f"/files/{file_id}", headers=ALICE).status_code == 404
+
+
+def test_the_session_cookie_reads_but_does_not_upload(client):
+    info = client.post("/files", content=_envelope(), headers=BOB | TO_ALICE).json()
+    token = ALICE["Authorization"].removeprefix("Bearer ")
+
+    client.cookies.set(session.COOKIE, token)
+    assert [f["id"] for f in client.get("/files").json()] == [info["id"]]
+    assert client.get(f"/files/{info['id']}").status_code == 200
+    # A cross-site form could make a browser send this; it must not count.
+    assert client.post("/files", content=_envelope(), headers=TO_BOB).status_code == 401
+
+    # A bad Authorization header is not rescued by a good cookie.
+    assert client.get("/files", headers={"Authorization": "Bearer garbage"}).status_code == 401
+
+    client.cookies.set(session.COOKIE, "garbage")
+    assert client.get("/files").status_code == 401

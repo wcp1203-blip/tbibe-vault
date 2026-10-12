@@ -24,6 +24,7 @@ pytest
 | `services/auth/` | 身分驗證服務（FastAPI）：GitHub OAuth 登入，並擔任 ICA 替登入者自己的 email 簽發盲化標籤 |
 | `services/session.py` | session token 的簽發與驗證（Ed25519），身分驗證服務簽、檔案 API 驗 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
+| `frontend/` | 網頁前端（靜態檔案）：登入、列出寄給自己的檔案、下載密文；不做加解密 |
 | `client/` | 客戶端與命令列工具 `tbibe-vault`：登入、加密上傳、取碎片並在本機組合私鑰、下載解密 |
 
 ## 用 Docker 啟動整套服務
@@ -34,13 +35,13 @@ pytest
 python deploy/compose/setup.py
 ```
 
-啟動 3 個金鑰機構（門檻 2）、身分驗證服務、檔案 API、物件儲存與 Nginx：
+啟動 3 個金鑰機構（門檻 2）、身分驗證服務、檔案 API、網頁前端、物件儲存與 Nginx：
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build --wait
 ```
 
-只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證），路由是 `/auth/`、`/api/` 與 `/authority/<i>/`。跑一次完整流程驗證：
+只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證），路由是 `/auth/`、`/api/` 與 `/authority/<i>/`，其餘是網頁前端。跑一次完整流程驗證：
 
 ```bash
 python deploy/compose/smoke_test.py
@@ -99,6 +100,18 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 ```
 
 瀏覽器開 `/login` 完成 GitHub 登入後會拿到 session token；帶著它 `POST /cert`，取得登入者自己 email 的盲化標籤 (u_i, σ_i) 與 td_i。命令列工具用 `/login?cli_port=N`，token 會轉交到 `http://127.0.0.1:N/callback`。
+
+## 網頁前端
+
+`frontend/` 是不需要建置的靜態網頁：用 GitHub 登入後列出寄給自己的檔案，可以下載密文，並給出每個檔案的解密指令。它不解密也不上傳，這兩件事要在本機做加解密，只能用命令列工具（ADR-001 決定 1、ADR-003 決定 5）。
+
+改前端時不需要 Docker，用預覽腳本在單一行程裡跑前端、身分驗證服務與檔案 API：
+
+```bash
+python scripts/preview.py
+```
+
+打開 `http://localhost:8080`。預覽裡的登入是模擬的（固定登入成 `alice@example.com`），列出的檔案是不能解密的佔位資料。
 
 ## 命令列工具
 

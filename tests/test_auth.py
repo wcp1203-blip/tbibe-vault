@@ -115,6 +115,26 @@ def test_browser_login_sets_a_session_cookie(env):
     assert STATE_COOKIE not in env.client.cookies
 
 
+def test_session_reports_who_is_signed_in_until_logout(env):
+    assert env.client.get("/session").status_code == 401
+
+    state = _start_login(env.client)
+    env.client.get("/callback", params={"code": "good-code", "state": state})
+    assert env.client.get("/session").json() == {"identity": "alice@example.com"}
+
+    logout = env.client.post("/logout")
+    assert logout.status_code == 204
+    assert SESSION_COOKIE not in env.client.cookies
+    assert env.client.get("/session").status_code == 401
+
+
+def test_session_rejects_cookies_it_did_not_issue(env):
+    forged = session.issue(Ed25519PrivateKey.generate(), "alice@example.com", 300)
+    for value in ("garbage", forged, _token(env, now=time.time() - 3600)):
+        env.client.cookies.set(SESSION_COOKIE, value)
+        assert env.client.get("/session").status_code == 401
+
+
 def test_cli_login_hands_the_token_to_loopback(env):
     state = _start_login(env.client, cli_port=53682)
     response = env.client.get("/callback", params={"code": "good-code", "state": state})

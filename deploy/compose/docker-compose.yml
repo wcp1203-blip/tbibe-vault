@@ -1,5 +1,5 @@
 # TB-IBE Vault, local stack: 3 key authorities + identity service + file API
-# + object storage, behind Nginx. Run `python deploy/compose/setup.py` once
+# + object storage + web frontend, behind Nginx. Run `python deploy/compose/setup.py` once
 # first.
 #
 #   docker compose -f deploy/compose/docker-compose.yml up --build --wait
@@ -111,6 +111,14 @@ services:
       storage:
         condition: service_healthy
 
+  frontend:
+    <<: *hardening
+    build:
+      context: ../../frontend
+    image: tbibe-vault-frontend:dev
+    tmpfs:
+      - /tmp
+
   storage:
     image: chrislusf/seaweedfs:3.80
     command: server -dir=/data -ip=storage -s3 -s3.port=8333 -s3.config=/run/secrets/s3_config
@@ -143,6 +151,8 @@ services:
       api:
         condition: service_healthy
       auth:
+        condition: service_healthy
+      frontend:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/healthz"]

@@ -4,7 +4,8 @@
 
 Encrypts a file for a recipient, uploads it through the API, obtains the
 recipient's key from the authorities, downloads the file and decrypts it.
-The ICA step uses the development key written by setup.py.
+The session token and the ICA step use the development keys written by
+setup.py.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from client import keys
+from services import session
 from tbibe import hybrid
 from tbibe import scheme as tb
 
@@ -27,23 +29,34 @@ BASE = "https://localhost:8443"
 RECIPIENT = "alice@example.com"
 
 
+def _load_key(filename: str) -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.from_private_bytes(
+        bytes.fromhex((SECRETS / filename).read_text("ascii").strip())
+    )
+
+
 def main() -> None:
     ca = str(SECRETS / "tls.crt")
     public = keys.load_public(SECRETS / "public.json")
-    ica_key = Ed25519PrivateKey.from_private_bytes(
-        bytes.fromhex((SECRETS / "ica-dev.key").read_text("ascii").strip())
-    )
+    ica_key = _load_key("ica-dev.key")
+    token = session.issue(_load_key("session-dev.key"), RECIPIENT, 300)
+    signed_in = {"Authorization": f"Bearer {token}"}
     authorities = {i: f"{BASE}/authority/{i}" for i in range(1, public.n + 1)}
     plaintext = secrets.token_bytes(64 * 1024)
 
     with httpx.Client(base_url=BASE, verify=ca, timeout=30) as http:
         envelope = hybrid.encrypt_bytes(public.pk, RECIPIENT.encode(), plaintext)
-        uploaded = http.post("/api/files", content=envelope, headers={"X-Recipient": RECIPIENT})
+        anonymous = http.post("/api/files", content=envelope, headers={"X-Recipient": RECIPIENT})
+        assert anonymous.status_code == 401, f"expected 401, got {anonymous.status_code}"
+
+        uploaded = http.post(
+            "/api/files", content=envelope, headers={"X-Recipient": RECIPIENT, **signed_in}
+        )
         uploaded.raise_for_status()
         file_id = uploaded.json()["id"]
         print(f"uploaded {len(envelope)} bytes as {file_id[:16]}...")
 
-        listed = http.get("/api/files", headers={"X-Recipient": RECIPIENT})
+        listed = http.get("/api/files", headers=signed_in)
         listed.raise_for_status()
         assert file_id in {f["id"] for f in listed.json()}, "uploaded file is not listed"
 
@@ -52,7 +65,7 @@ def main() -> None:
         sk = keys.obtain_key(public, authorities, gamma, td, verify=ca)
         print(f"obtained key from {public.n} authorities in {time.perf_counter() - started:.2f}s")
 
-        downloaded = http.get(f"/api/files/{file_id}")
+        downloaded = http.get(f"/api/files/{file_id}", headers=signed_in)
         downloaded.raise_for_status()
         assert hybrid.decrypt_bytes(sk, downloaded.content) == plaintext, "plaintext mismatch"
 

@@ -3,17 +3,18 @@
     GET  /healthz
     POST /files          body: a TBV1 envelope; header X-Recipient: the
                          recipient's identity. Returns the file id.
-    GET  /files          header X-Recipient -> that recipient's files
-    GET  /files/{id}     the envelope
+    GET  /files          the caller's own files
+    GET  /files/{id}     the envelope, if it was sent to the caller
+
+Every /files request needs `Authorization: Bearer <session token>` from the
+identity service. Anyone signed in may upload to any recipient; listing and
+downloading are limited to the token's own email (ADR-003), so nothing a
+caller sends chooses whose files they see.
 
 This service handles ciphertext and metadata only (ADR-001, decision 1): it
 never sees a key share, a private key, or a plaintext. The recipient travels
 in a header rather than the URL so it stays out of access logs, and only its
 hash is used in storage keys.
-
-There is no authentication yet -- anyone can upload, list and download.
-Downloads are ciphertext, so confidentiality does not depend on it, but
-metadata does; the identity service adds it in a later phase.
 """
 
 from __future__ import annotations
@@ -25,9 +26,11 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime
 
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from services import session
 from tbibe import hybrid
 
 from .storage import S3Storage, Storage
@@ -39,15 +42,21 @@ _ID_PATTERN = re.compile(r"[0-9a-f]{64}")
 @dataclass(frozen=True)
 class Settings:
     storage: Storage
+    session_public_key: Ed25519PublicKey
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
 
     @classmethod
     def from_env(cls) -> Settings:
-        """S3_BUCKET, S3_ENDPOINT_URL and optionally MAX_UPLOAD_BYTES."""
+        """S3_BUCKET, S3_ENDPOINT_URL, SESSION_PUBLIC_KEY (hex of the identity
+        service's raw Ed25519 session public key) and optionally
+        MAX_UPLOAD_BYTES."""
+        session_public_key = Ed25519PublicKey.from_public_bytes(
+            bytes.fromhex(os.environ["SESSION_PUBLIC_KEY"])
+        )
         storage = S3Storage(os.environ["S3_BUCKET"], os.environ.get("S3_ENDPOINT_URL"))
         storage.ensure_bucket()
         limit = int(os.environ.get("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
-        return cls(storage=storage, max_upload_bytes=limit)
+        return cls(storage=storage, session_public_key=session_public_key, max_upload_bytes=limit)
 
 
 class FileInfo(BaseModel):
@@ -58,10 +67,7 @@ class FileInfo(BaseModel):
 
 def _recipient_prefix(recipient: str) -> str:
     """32 hex chars identifying a recipient in storage keys and file ids."""
-    normalised = recipient.strip().lower()
-    if not normalised:
-        raise HTTPException(status_code=400, detail="X-Recipient must not be empty")
-    return hashlib.sha256(normalised.encode()).hexdigest()[:32]
+    return hashlib.sha256(session.normalise_email(recipient).encode()).hexdigest()[:32]
 
 
 def _key(file_id: str) -> str:
@@ -90,8 +96,23 @@ def create_app(settings: Settings) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/files", status_code=201)
+    def signed_in(authorization: str | None = Header(default=None)) -> str:
+        """The caller's verified email, from their session token."""
+        email = session.verify_bearer(settings.session_public_key, authorization)
+        if email is None:
+            raise HTTPException(
+                status_code=401,
+                detail="missing, invalid or expired session token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return email
+
+    # The dependency runs before the body is read, so an unauthenticated
+    # caller cannot make the service buffer an upload.
+    @app.post("/files", status_code=201, dependencies=[Depends(signed_in)])
     async def upload(request: Request, x_recipient: str = Header()) -> FileInfo:
+        if not x_recipient.strip():
+            raise HTTPException(status_code=400, detail="X-Recipient must not be empty")
         prefix = _recipient_prefix(x_recipient)
         envelope = await _read_limited(request, settings.max_upload_bytes)
         if len(envelope) < hybrid.MIN_ENVELOPE_BYTES or not envelope.startswith(hybrid.MAGIC):
@@ -102,8 +123,8 @@ def create_app(settings: Settings) -> FastAPI:
         return FileInfo(id=file_id, size=info.size, uploaded_at=info.last_modified)
 
     @app.get("/files")
-    def list_files(x_recipient: str = Header()) -> list[FileInfo]:
-        prefix = _recipient_prefix(x_recipient)
+    def list_files(email: str = Depends(signed_in)) -> list[FileInfo]:
+        prefix = _recipient_prefix(email)
         objects = sorted(storage.list(prefix + "/"), key=lambda o: o.last_modified)
         return [
             FileInfo(id=o.key.replace("/", ""), size=o.size, uploaded_at=o.last_modified)
@@ -111,8 +132,10 @@ def create_app(settings: Settings) -> FastAPI:
         ]
 
     @app.get("/files/{file_id}")
-    def download(file_id: str) -> Response:
-        envelope = storage.get(_key(file_id)) if _ID_PATTERN.fullmatch(file_id) else None
+    def download(file_id: str, email: str = Depends(signed_in)) -> Response:
+        # Someone else's file is reported exactly like a missing one.
+        mine = _ID_PATTERN.fullmatch(file_id) and file_id.startswith(_recipient_prefix(email))
+        envelope = storage.get(_key(file_id)) if mine else None
         if envelope is None:
             raise HTTPException(status_code=404, detail="no such file")
         return Response(content=envelope, media_type="application/octet-stream")

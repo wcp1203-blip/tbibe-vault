@@ -21,6 +21,8 @@ pytest
 | `tbibe/` | 密碼學核心：TB-IBE 協定（`scheme`）、混合加密（`hybrid`）、配對與序列化（`primitives`） |
 | `services/authority/` | 金鑰機構（FastAPI）：驗 ICA 簽章後發盲化的私鑰碎片 |
 | `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰 |
+| `services/auth/` | 身分驗證服務（FastAPI）：GitHub OAuth 登入，並擔任 ICA 替登入者自己的 email 簽發盲化標籤 |
+| `services/session.py` | session token 的簽發與驗證（Ed25519），身分驗證服務簽、檔案 API 驗 |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
 | `client/` | 客戶端：向各機構取碎片，在本機組合私鑰 |
 
@@ -65,6 +67,26 @@ uvicorn services.authority.app:app_from_env --factory --port 8001
 ```
 
 完整流程（多個機構、加密、取金鑰、解密、機構故障）見 `tests/test_integration.py`。
+
+## 在本機跑身分驗證服務
+
+先在 GitHub 建一個 OAuth App（Settings → Developer settings → OAuth Apps），Authorization callback URL 填 `PUBLIC_URL` 加上 `/callback`。client secret 存成檔案，不要放進環境變數或 repo。
+
+| 環境變數 | 內容 |
+| --- | --- |
+| `ICA_KEY_FILE` | ICA 的 Ed25519 私鑰（原始 32 bytes 的 hex）；對應的公鑰就是各機構的 `ICA_PUBLIC_KEY` |
+| `SESSION_KEY_FILE` | 簽 session token 的 Ed25519 私鑰，格式同上，和 ICA 金鑰分開 |
+| `GITHUB_CLIENT_ID` | OAuth App 的 client ID |
+| `GITHUB_CLIENT_SECRET_FILE` | 存有 client secret 的檔案 |
+| `PUBLIC_URL` | 瀏覽器連到這個服務的網址 |
+| `AUTHORITY_COUNT` | 金鑰機構數量 n |
+| `SESSION_TTL_SECONDS` | 選填，session token 效期，預設 3600 |
+
+```bash
+uvicorn services.auth.app:app_from_env --factory --port 8002
+```
+
+瀏覽器開 `/login` 完成 GitHub 登入後會拿到 session token；帶著它 `POST /cert`，取得登入者自己 email 的盲化標籤 (u_i, σ_i) 與 td_i。命令列工具用 `/login?cli_port=N`，token 會轉交到 `http://127.0.0.1:N/callback`。
 
 ## 文件
 

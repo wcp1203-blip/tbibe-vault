@@ -54,5 +54,4 @@ Token 是 Ed25519 簽的 compact JWS（`services/session.py`）。檔案 API 只
 - 完成 issue #17 的條件：沒有 token 無法上傳、列出或下載；使用者只能列出與下載寄給自己的檔案。
 - API 服務的管理員仍看得到所有密文與中繼資料，這點沒有變（ADR-001「不防什麼」）。
 - 檔案 API 與身分驗證服務對 email 用同一個正規化（去頭尾空白、轉小寫，`session.normalise_email`），否則同一個人會對不到自己的檔案。
-- compose 還沒有身分驗證服務（issue #20），`setup.py` 產生一把開發用的 session 金鑰，smoke test 用它自己簽 token。
 - 登出只是請瀏覽器刪掉 cookie；token 本身到期前仍然有效（決定 1）。

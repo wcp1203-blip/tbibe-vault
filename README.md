@@ -146,3 +146,4 @@ tbibe-vault logout
 - [ADR-002：物件儲存用 SeaweedFS](docs/adr/002-object-storage.md)
 - [ADR-003：檔案 API 的身分驗證與下載權限](docs/adr/003-file-api-authentication.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
+- [開發日誌](docs/devlog/)

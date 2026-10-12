@@ -5,6 +5,8 @@
     GET  /login      start GitHub OAuth. `?cli_port=N` hands the session token
                      to a command-line client listening on 127.0.0.1:N
     GET  /callback   GitHub redirects here; issues the session token
+    GET  /session    who the browser's session cookie belongs to
+    POST /logout     clears the session cookie
     POST /cert       Authorization: Bearer <session token>. Returns blinded
                      tags (u_i, sigma_i) and trapdoors td_i for the holder's
                      own email
@@ -25,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi import Cookie, FastAPI, Header, HTTPException, Query
+from fastapi import Cookie, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -37,7 +39,7 @@ from .github import GitHubError, GitHubOAuth
 
 DEFAULT_SESSION_TTL_SECONDS = 3600
 STATE_COOKIE = "oauth_state"
-SESSION_COOKIE = "session"
+SESSION_COOKIE = session.COOKIE
 _STATE_TTL_SECONDS = 600
 
 
@@ -157,6 +159,21 @@ def create_app(settings: Settings) -> FastAPI:
             response = RedirectResponse("/", 302)
             _cookie(response, SESSION_COOKIE, token, settings.session_ttl_seconds)
         response.delete_cookie(STATE_COOKIE, httponly=True, secure=True, samesite="lax")
+        return response
+
+    @app.get("/session")
+    def current_session(
+        token: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+    ) -> dict[str, str]:
+        email = session.verify(session_public_key, token or "")
+        if email is None:
+            raise HTTPException(status_code=401, detail="not signed in")
+        return {"identity": email}
+
+    @app.post("/logout", status_code=204)
+    def logout() -> Response:
+        response = Response(status_code=204)
+        response.delete_cookie(SESSION_COOKIE, httponly=True, secure=True, samesite="lax")
         return response
 
     @app.post("/cert")

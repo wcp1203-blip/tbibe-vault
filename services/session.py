@@ -38,6 +38,11 @@ def _json(document: dict) -> bytes:
 
 _HEADER = _b64(_json({"alg": "EdDSA", "typ": "JWT"}))
 
+# The cookie a browser carries the token in. The services share one origin
+# behind the reverse proxy, so the identity service sets it and the file API
+# reads it.
+COOKIE = "session"
+
 
 def normalise_email(email: str) -> str:
     """The form of an email used as a TB-IBE identity and as a token subject."""

@@ -7,12 +7,13 @@ Writes into `deploy/compose/secrets/` (git-ignored):
     authority-<i>.share   master-key shares, one per key authority
     public.json           Y, VK_KGC, W_KGC
     ica-dev.key           a development ICA signing key (hex)
+    session-dev.key       a development session-token signing key (hex)
     tls.crt, tls.key      a self-signed certificate for localhost
     s3.json               object-storage credentials (SeaweedFS format)
 
 and `deploy/compose/.env` with the values compose substitutes. Everything
-here is for local development only: the ICA key stands in for the identity
-service, and the dealer sees every share.
+here is for local development only: the ICA and session keys stand in for
+the identity service, and the dealer sees every share.
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ SECRETS = HERE / "secrets"
 N, K = 3, 2
 
 
-def _write_ica_key() -> str:
+def _write_signing_key(filename: str) -> str:
+    """Write a fresh Ed25519 private key as hex; return its public key as hex."""
     key = Ed25519PrivateKey.generate()
     raw_private = key.private_bytes(
         serialization.Encoding.Raw,
@@ -47,7 +49,7 @@ def _write_ica_key() -> str:
     raw_public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
-    (SECRETS / "ica-dev.key").write_text(raw_private.hex() + "\n", "ascii")
+    (SECRETS / filename).write_text(raw_private.hex() + "\n", "ascii")
     return raw_public.hex()
 
 
@@ -103,12 +105,14 @@ def main() -> None:
     SECRETS.mkdir(exist_ok=True)
 
     dealer.deal(N, K, SECRETS)
-    ica_public_key = _write_ica_key()
+    ica_public_key = _write_signing_key("ica-dev.key")
+    session_public_key = _write_signing_key("session-dev.key")
     _write_tls_certificate()
     access_key, secret_key = _write_s3_config()
 
     (HERE / ".env").write_text(
         f"ICA_PUBLIC_KEY={ica_public_key}\n"
+        f"SESSION_PUBLIC_KEY={session_public_key}\n"
         f"S3_ACCESS_KEY={access_key}\n"
         f"S3_SECRET_KEY={secret_key}\n",
         "ascii",

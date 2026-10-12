@@ -1,7 +1,7 @@
 # ADR-003：檔案 API 的身分驗證與下載權限
 
 - 狀態：已採用
-- 日期：2026-10-12
+- 日期：2026-10-12（同日修訂：加入決定 5，網頁前端用 cookie 讀取）
 
 ## 背景
 
@@ -41,10 +41,18 @@ Token 是 Ed25519 簽的 compact JWS（`services/session.py`）。檔案 API 只
 
 選第三個，理由是縱深防禦。密文的機密性靠的是門檻假設：少於 t 個機構共謀。這個假設哪天失效（機構被入侵、share 外洩、身分驗證服務被入侵），先前流出去的密文全部可以解開，而且收不回來。讓密文只離開 API 到收件者手上，這類事故的影響範圍就限於事故之後還拿得到的檔案。成本只是一次字串比對。
 
+### 5. 瀏覽器的 session cookie 只能讀，不能上傳
+
+網頁前端登入後，token 放在 `HttpOnly`、`Secure`、`SameSite=Lax` 的 cookie 裡，頁面上的程式讀不到它。檔案 API 與身分驗證服務在反向代理後面是同一個來源，所以 `GET /files` 與 `GET /files/{id}` 也接受這個 cookie；`POST /files` 只接受 `Authorization` 標頭。有帶 `Authorization` 標頭時只看標頭，壞掉的標頭不會退回去用 cookie。
+
+- 考慮過的選項：把 token 交給頁面上的程式，由它放進 `Authorization` 標頭。API 不用改，但頁面一旦有 XSS，token 就會被整個帶走；`HttpOnly` cookie 至少讓攻擊者拿不到 token 本身。
+- 考慮過的選項：所有路由都接受 cookie。這樣要另外做 CSRF 防護。現在的做法讓瀏覽器會自動帶憑證的請求全都是不改變狀態的 GET，別的網站也讀不到跨來源的回應，所以不需要 CSRF token。
+- 後果：網頁不能上傳。這和 ADR-001 決定 1 一致：加密要在客戶端做，而配對運算沒有搬進瀏覽器，上傳本來就只能用 CLI。
+
 ## 後果
 
 - 完成 issue #17 的條件：沒有 token 無法上傳、列出或下載；使用者只能列出與下載寄給自己的檔案。
 - API 服務的管理員仍看得到所有密文與中繼資料，這點沒有變（ADR-001「不防什麼」）。
 - 檔案 API 與身分驗證服務對 email 用同一個正規化（去頭尾空白、轉小寫，`session.normalise_email`），否則同一個人會對不到自己的檔案。
 - compose 還沒有身分驗證服務（issue #20），`setup.py` 產生一把開發用的 session 金鑰，smoke test 用它自己簽 token。
-- 瀏覽器登入拿到的是 HttpOnly cookie，而 API 只收 `Authorization` 標頭，所以目前只有 CLI 流程能呼叫 API。網頁前端（issue #19）要決定 API 是否也接受 cookie，以及隨之而來的 CSRF 防護。
+- 登出只是請瀏覽器刪掉 cookie；token 本身到期前仍然有效（決定 1）。

@@ -6,10 +6,12 @@
     GET  /files          the caller's own files
     GET  /files/{id}     the envelope, if it was sent to the caller
 
-Every /files request needs `Authorization: Bearer <session token>` from the
-identity service. Anyone signed in may upload to any recipient; listing and
-downloading are limited to the token's own email (ADR-003), so nothing a
-caller sends chooses whose files they see.
+Every /files request needs a session token from the identity service, as
+`Authorization: Bearer <token>`. The two GET routes also accept it in the
+browser's session cookie; uploading does not, so no request a browser can be
+tricked into sending changes anything (ADR-003, decision 5). Anyone signed in
+may upload to any recipient; listing and downloading are limited to the
+token's own email, so nothing a caller sends chooses whose files they see.
 
 This service handles ciphertext and metadata only (ADR-001, decision 1): it
 never sees a key share, a private key, or a plaintext. The recipient travels
@@ -27,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from services import session
@@ -96,9 +98,18 @@ def create_app(settings: Settings) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    def signed_in(authorization: str | None = Header(default=None)) -> str:
+    def signed_in(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        cookie: str | None = Cookie(default=None, alias=session.COOKIE),
+    ) -> str:
         """The caller's verified email, from their session token."""
-        email = session.verify_bearer(settings.session_public_key, authorization)
+        if authorization is not None:
+            email = session.verify_bearer(settings.session_public_key, authorization)
+        elif request.method in ("GET", "HEAD"):
+            email = session.verify(settings.session_public_key, cookie or "")
+        else:
+            email = None
         if email is None:
             raise HTTPException(
                 status_code=401,

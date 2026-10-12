@@ -2,73 +2,103 @@
 
     python deploy/compose/smoke_test.py
 
-Encrypts a file for a recipient, uploads it through the API, obtains the
-recipient's key from the authorities, downloads the file and decrypts it.
-The session token and the ICA step use the development keys written by
-setup.py.
+Two users sign in through the identity service, one sends the other a file,
+and the recipient lists it, gets their key from the authorities and decrypts
+it -- all with the same client code the `tbibe-vault` command uses. Nothing
+here holds a signing key: tokens and tags come from the identity service.
+
+Signing in needs the simulated OAuth provider (`fake_github.py`), which is
+what `setup.py` configures unless it was given a real GitHub OAuth App.
 """
 
 from __future__ import annotations
 
 import secrets
 import sys
+import threading
 import time
+from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from client import keys
-from services import session
-from tbibe import hybrid
-from tbibe import scheme as tb
+from client import keys, vault
+from client.login import receive_token
+from services.auth.app import STATE_COOKIE
 
 HERE = Path(__file__).resolve().parent
 SECRETS = HERE / "secrets"
 BASE = "https://localhost:8443"
-RECIPIENT = "alice@example.com"
+FAKE_PROVIDER_HOST = "fake-github"
 
 
-def _load_key(filename: str) -> Ed25519PrivateKey:
-    return Ed25519PrivateKey.from_private_bytes(
-        bytes.fromhex((SECRETS / filename).read_text("ascii").strip())
-    )
+def _sign_in(config: vault.Config, name: str) -> str:
+    """A session token for <name>@example.com, obtained the way the CLI
+    does, with this function playing the browser."""
+
+    def browser(login_url: str) -> None:
+        to_provider = httpx.get(login_url, verify=config.verify)
+        authorize = urlsplit(to_provider.headers["location"])
+        if authorize.hostname != FAKE_PROVIDER_HOST:
+            print(f"the stack signs in through {authorize.hostname}, not the simulated provider")
+            return
+        # The simulated provider has no consent page to visit: its code for
+        # an account is the account's name.
+        state = parse_qs(authorize.query)["state"][0]
+        cookie = SimpleCookie(to_provider.headers["set-cookie"])[STATE_COOKIE].value
+        callback = httpx.get(
+            f"{config.auth_url}/callback",
+            params={"code": name, "state": state},
+            headers={"Cookie": f"{STATE_COOKIE}={cookie}"},
+            verify=config.verify,
+        )
+        if callback.status_code != 302:
+            print(f"sign-in as {name} was refused: {callback.status_code} {callback.text}")
+            return
+        httpx.get(callback.headers["location"])
+
+    def open_browser(login_url: str) -> None:
+        threading.Thread(target=browser, args=(login_url,), daemon=True).start()
+
+    return receive_token(config.auth_url, open_browser=open_browser, timeout=30)
 
 
 def main() -> None:
-    ca = str(SECRETS / "tls.crt")
     public = keys.load_public(SECRETS / "public.json")
-    ica_key = _load_key("ica-dev.key")
-    token = session.issue(_load_key("session-dev.key"), RECIPIENT, 300)
-    signed_in = {"Authorization": f"Bearer {token}"}
-    authorities = {i: f"{BASE}/authority/{i}" for i in range(1, public.n + 1)}
+    config = vault.Config(
+        auth_url=f"{BASE}/auth",
+        api_url=f"{BASE}/api",
+        authorities={i: f"{BASE}/authority/{i}" for i in range(1, public.n + 1)},
+        public=public,
+        verify=str(SECRETS / "tls.crt"),
+    )
     plaintext = secrets.token_bytes(64 * 1024)
 
-    with httpx.Client(base_url=BASE, verify=ca, timeout=30) as http:
-        envelope = hybrid.encrypt_bytes(public.pk, RECIPIENT.encode(), plaintext)
-        anonymous = http.post("/api/files", content=envelope, headers={"X-Recipient": RECIPIENT})
+    alice, bob = _sign_in(config, "alice"), _sign_in(config, "bob")
+    print("alice and bob signed in")
+
+    sent = vault.send(config, bob, "alice@example.com", plaintext)
+    print(f"bob sent alice {sent['size']} bytes as {sent['id'][:16]}...")
+    assert sent["id"] in {f["id"] for f in vault.list_files(config, alice)}, "file is not listed"
+    assert vault.list_files(config, bob) == [], "the sender can list the recipient's file"
+
+    started = time.perf_counter()
+    assert vault.receive(config, alice, sent["id"]) == plaintext, "plaintext mismatch"
+    print(f"alice downloaded and decrypted it in {time.perf_counter() - started:.2f}s")
+
+    try:
+        vault.receive(config, bob, sent["id"])
+    except vault.VaultError:
+        pass
+    else:
+        raise AssertionError("someone other than the recipient downloaded the file")
+
+    with httpx.Client(base_url=BASE, verify=config.verify, timeout=30) as http:
+        anonymous = http.post("/api/files", content=b"", headers={"X-Recipient": "a@example.com"})
         assert anonymous.status_code == 401, f"expected 401, got {anonymous.status_code}"
-
-        uploaded = http.post(
-            "/api/files", content=envelope, headers={"X-Recipient": RECIPIENT, **signed_in}
-        )
-        uploaded.raise_for_status()
-        file_id = uploaded.json()["id"]
-        print(f"uploaded {len(envelope)} bytes as {file_id[:16]}...")
-
-        listed = http.get("/api/files", headers=signed_in)
-        listed.raise_for_status()
-        assert file_id in {f["id"] for f in listed.json()}, "uploaded file is not listed"
-
-        gamma, td = tb.ica_cert(RECIPIENT.encode(), list(authorities), ica_key)
-        started = time.perf_counter()
-        sk = keys.obtain_key(public, authorities, gamma, td, verify=ca)
-        print(f"obtained key from {public.n} authorities in {time.perf_counter() - started:.2f}s")
-
-        downloaded = http.get(f"/api/files/{file_id}", headers=signed_in)
-        downloaded.raise_for_status()
-        assert hybrid.decrypt_bytes(sk, downloaded.content) == plaintext, "plaintext mismatch"
-
+        no_token = http.post("/auth/cert")
+        assert no_token.status_code == 401, f"expected 401, got {no_token.status_code}"
         oversized = http.post("/authority/1/extract", content=bytes(64 * 1024))
         assert oversized.status_code == 413, f"expected 413, got {oversized.status_code}"
 

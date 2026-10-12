@@ -34,25 +34,37 @@ pytest
 python deploy/compose/setup.py
 ```
 
-啟動 3 個金鑰機構（門檻 2）、檔案 API、物件儲存與 Nginx：
+啟動 3 個金鑰機構（門檻 2）、身分驗證服務、檔案 API、物件儲存與 Nginx：
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up --build --wait
 ```
 
-只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證）。跑一次完整流程驗證：
+只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證），路由是 `/auth/`、`/api/` 與 `/authority/<i>/`。跑一次完整流程驗證：
 
 ```bash
 python deploy/compose/smoke_test.py
 ```
 
-停掉一個機構後再跑一次 smoke test，仍然會通過：
+smoke test 用和 `tbibe-vault` 相同的客戶端程式，讓兩個使用者經由身分驗證服務登入、寄檔、取金鑰並解密。停掉一個機構後再跑一次，仍然會通過：
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml stop authority-2
 ```
 
 `setup.py` 產生的東西都在 `deploy/compose/secrets/` 與 `deploy/compose/.env`，已列在 `.gitignore`，只供本機開發使用。
+
+### 登入方式
+
+`setup.py` 不帶參數時，登入走模擬的 OAuth 提供者（`deploy/compose/fake_github.py`）：它不驗證任何東西，任何人都能以任何身分登入，只給 smoke test 與 CI 用。它只在 compose 的 `fake-github` profile 下啟動，只在內部網路上，也不會進任何 image。
+
+要用真的 GitHub 登入，另建一個 OAuth App，callback URL 填 `https://localhost:8443/auth/callback`，然後：
+
+```bash
+python deploy/compose/setup.py --github-client-id <Client ID> --github-client-secret-file <存有 secret 的檔案>
+```
+
+這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改用命令列工具手動驗證，設定檔的 `auth_url` 填 `https://localhost:8443/auth`、`api_url` 填 `https://localhost:8443/api`、機構填 `https://localhost:8443/authority/<i>`，`ca_bundle` 指向 `deploy/compose/secrets/tls.crt`。
 
 ## 在本機跑一個金鑰機構
 

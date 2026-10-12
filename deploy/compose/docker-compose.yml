@@ -1,5 +1,6 @@
-# TB-IBE Vault, local stack: 3 key authorities + file API + object storage,
-# behind Nginx. Run `python deploy/compose/setup.py` once first.
+# TB-IBE Vault, local stack: 3 key authorities + identity service + file API
+# + object storage, behind Nginx. Run `python deploy/compose/setup.py` once
+# first.
 #
 #   docker compose -f deploy/compose/docker-compose.yml up --build --wait
 #
@@ -56,6 +57,44 @@ services:
       - source: share_3
         target: share
 
+  auth:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: services/auth/Dockerfile
+    image: tbibe-vault-auth:dev
+    environment:
+      ICA_KEY_FILE: /run/secrets/ica_key
+      SESSION_KEY_FILE: /run/secrets/session_key
+      # The .env names are OAUTH_*, not GITHUB_*: the shell environment wins
+      # over .env, and GitHub Actions runners define GITHUB_API_URL.
+      GITHUB_CLIENT_ID: ${OAUTH_CLIENT_ID:?run deploy/compose/setup.py first}
+      GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_client_secret
+      GITHUB_WEB_URL: ${OAUTH_WEB_URL:-https://github.com}
+      GITHUB_API_URL: ${OAUTH_API_URL:-https://api.github.com}
+      PUBLIC_URL: https://localhost:8443/auth
+      AUTHORITY_COUNT: "3"
+    secrets:
+      - ica_key
+      - session_key
+      - github_client_secret
+
+  # Simulated OAuth provider: signs anyone in as anyone. Only started under
+  # the `fake-github` profile, which setup.py selects in .env unless it was
+  # given a real GitHub OAuth App. Runs the auth image for its Python
+  # environment; the script itself is mounted, not built into any image.
+  fake-github:
+    <<: *hardening
+    profiles: [fake-github]
+    image: tbibe-vault-auth:dev
+    pull_policy: never
+    command: ["uvicorn", "fake_github:app", "--app-dir", "/fake", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - ./fake_github.py:/fake/fake_github.py:ro
+    depends_on:
+      auth:
+        condition: service_healthy
+
   api:
     <<: *hardening
     build:
@@ -103,6 +142,8 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      auth:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/healthz"]
       interval: 5s
@@ -122,6 +163,12 @@ secrets:
     file: ./secrets/authority-2.share
   share_3:
     file: ./secrets/authority-3.share
+  ica_key:
+    file: ./secrets/ica.key
+  session_key:
+    file: ./secrets/session.key
+  github_client_secret:
+    file: ./secrets/github_client_secret
   s3_config:
     file: ./secrets/s3.json
   tls_cert:

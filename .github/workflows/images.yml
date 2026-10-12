@@ -9,12 +9,15 @@ permissions:
   contents: read
 
 jobs:
-  # Builds both images through compose and runs the whole flow over HTTPS,
+  # Builds the images through compose and runs the whole flow over HTTPS,
   # so a broken Dockerfile, compose file or Nginx config fails the PR.
   compose-smoke:
     runs-on: ubuntu-latest
     env:
       COMPOSE_FILE: deploy/compose/docker-compose.yml
+      # Also written to .env by setup.py; set here so every compose command,
+      # `down` included, sees the simulated OAuth provider.
+      COMPOSE_PROFILES: fake-github
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,7 +47,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        service: [authority, api]
+        service: [authority, api, auth]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前只建叢集、載入 image，並寫入金鑰材料的 Secret，還沒有部署任何服務。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，並部署 3 個金鑰機構；其他服務與入口還沒有部署。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -96,6 +96,12 @@ python deploy/k8s/cluster.py up
 | `oauth` | ConfigMap | OAuth App 的 client ID 與網址 |
 
 Secret 不寫成 YAML 檔，不進 repo。`up` 可以重跑：已存在而且內容相同的 Secret 不會動；內容不同時停下來，不會覆蓋。`setup.py` 發現 `deploy/k8s/secrets/` 不是空的就拒絕執行。kubectl 一律指定 `kind-tbibe-vault` context，不會動到你其他的叢集。
+
+每個金鑰機構是一個副本數 1 的 StatefulSet `authority-<i>`（i 從 1 開始），唯一的 Pod 是 `authority-<i>-0`，只掛自己的 `authority-<i>-share`，也不帶 K8s API 的 token；理由見 ADR-004。`up` 最後會等所有機構 Ready；重跑 `up` 會把機構重啟到剛載入的 image。檢查每個機構的 `/public`、看得到的 Secret，以及刪掉 Pod 後重建的是否還是同一個機構：
+
+```bash
+python deploy/k8s/check_authorities.py
+```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：
 
@@ -181,5 +187,6 @@ tbibe-vault logout
 - [ADR-001：系統架構與威脅模型](docs/adr/001-architecture-and-threat-model.md)
 - [ADR-002：物件儲存用 SeaweedFS](docs/adr/002-object-storage.md)
 - [ADR-003：檔案 API 的身分驗證與下載權限](docs/adr/003-file-api-authentication.md)
+- [ADR-004：金鑰機構在 K8s 上，每個機構各一個 StatefulSet](docs/adr/004-key-authorities-on-kubernetes.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
 - [開發日誌](docs/devlog/)

@@ -1,0 +1,15 @@
+# Headless: gives the authority's Pod a stable DNS name,
+# authority-<i>-0.authority-<i>.tbibe-vault.svc, and lets clients of
+# authority-<i>.tbibe-vault.svc reach it with no virtual IP in between.
+apiVersion: v1
+kind: Service
+metadata:
+  name: authority
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/component: authority
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

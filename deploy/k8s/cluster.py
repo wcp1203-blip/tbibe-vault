@@ -5,11 +5,12 @@
     python deploy/k8s/cluster.py down
 
 `up` creates the cluster if it does not exist, builds the four images and
-loads them into its nodes, applies `deploy/k8s/base/`, and creates the
-Secrets and ConfigMaps holding key material from `deploy/k8s/secrets/`.
-Running it again rebuilds and reloads the images and leaves existing Secrets
-alone; one whose content differs from the local files stops it instead of
-being overwritten.
+loads them into its nodes, creates the Secrets and ConfigMaps holding key
+material from `deploy/k8s/secrets/`, applies `deploy/k8s/base/` and waits
+for the workloads to be ready. Running it again rebuilds and reloads the
+images, restarts the workloads onto them, and leaves existing Secrets alone;
+one whose content differs from the local files stops it instead of being
+overwritten.
 
 `down` deletes the cluster. The key material stays in `deploy/k8s/secrets/`,
 so the next `up` recreates the same keys.
@@ -171,13 +172,20 @@ def _create_or_check(obj: dict) -> None:
     print(f"{kind}/{name} unchanged")
 
 
+def _wait_for_rollouts() -> None:
+    names = _kubectl("get", "statefulset", "-n", NAMESPACE, "-o", "name", quiet=True)
+    for name in names.stdout.decode().split():
+        _kubectl("rollout", "status", name, "-n", NAMESPACE, "--timeout", "180s")
+
+
 def up() -> None:
     _require_tools()
     if not (SECRETS / "settings.json").exists():
         sys.exit(f"no key material in {SECRETS}; run python deploy/k8s/setup.py first")
     objects = key_material_objects(SECRETS)
 
-    if _cluster_exists():
+    existed = _cluster_exists()
+    if existed:
         print(f"cluster {CLUSTER} already exists")
     else:
         _run("kind", "create", "cluster", "--config", KIND_CONFIG, "--wait", "120s")
@@ -186,9 +194,16 @@ def up() -> None:
         _run("docker", "build", "-f", dockerfile, "-t", tag, context)
     _run("kind", "load", "docker-image", "--name", CLUSTER, *(tag for tag, _, _ in IMAGES))
 
-    _kubectl("apply", "-k", "deploy/k8s/base")
+    # Key material before the workloads, so their Pods start with it mounted.
+    _kubectl("apply", "-f", "deploy/k8s/base/namespace.yaml")
     for obj in objects:
         _create_or_check(obj)
+    _kubectl("apply", "-k", "deploy/k8s/base")
+    if existed:
+        # The images were reloaded under the same tags; running Pods keep
+        # the old ones until they are replaced.
+        _kubectl("rollout", "restart", "statefulset", "-n", NAMESPACE)
+    _wait_for_rollouts()
     print(f"cluster {CLUSTER} is up; kubectl context {CONTEXT}, namespace {NAMESPACE}")
 
 

@@ -68,6 +68,7 @@ jobs:
             diff <($KUBECTL get secret "authority-$i-share" -o jsonpath='{.data.share}' | base64 -d) \
               "deploy/k8s/secrets/authority-$i.share"
           done
+      - run: python deploy/k8s/check_authorities.py
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log
@@ -82,6 +83,7 @@ jobs:
         run: |
           kubectl --context kind-tbibe-vault get all,secrets,configmaps -A
           kubectl --context kind-tbibe-vault get events -A --sort-by=.lastTimestamp
+          $KUBECTL logs -l app.kubernetes.io/part-of=tbibe-vault --all-containers --prefix --tail=100
       - if: always()
         run: python deploy/k8s/cluster.py down
 

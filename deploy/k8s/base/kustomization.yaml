@@ -1,0 +1,8 @@
+# Everything TB-IBE Vault deploys into the cluster, except the Secrets and
+# ConfigMaps holding key material, which cluster.py creates from the files
+# setup.py generated, so that no Secret manifest exists in the repository.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tbibe-vault
+resources:
+  - namespace.yaml

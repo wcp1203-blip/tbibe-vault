@@ -67,6 +67,42 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改用命令列工具手動驗證，設定檔的 `auth_url` 填 `https://localhost:8443/auth`、`api_url` 填 `https://localhost:8443/api`、機構填 `https://localhost:8443/authority/<i>`，`ca_bundle` 指向 `deploy/compose/secrets/tls.crt`。
 
+## 用 kind 在本機跑 Kubernetes
+
+階段 4 進行中：目前只建叢集、載入 image，並寫入金鑰材料的 Secret，還沒有部署任何服務。
+
+需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
+
+```bash
+python deploy/k8s/setup.py
+```
+
+產生的東西和 compose 的 `setup.py` 相同，放在 `deploy/k8s/secrets/`（已列在 `.gitignore`），另外多一個 `settings.json`。要用真的 GitHub 登入時，參數也和 compose 相同。
+
+建立叢集（一個 control plane、兩個 worker），build 四個 image 並載入叢集，再建立 namespace `tbibe-vault`，以及金鑰材料的 Secret 與 ConfigMap：
+
+```bash
+python deploy/k8s/cluster.py up
+```
+
+| 名稱 | 種類 | 內容 |
+| --- | --- | --- |
+| `authority-<i>-share` | Secret | 第 i 個機構的 share，每個機構各一個 |
+| `auth-keys` | Secret | ICA 與 session 的簽章私鑰、OAuth client secret |
+| `gateway-tls` | Secret（TLS） | `localhost` 的自簽憑證 |
+| `storage-s3-config` | Secret | 物件儲存的 S3 帳號設定 |
+| `api-s3-credentials` | Secret | 檔案 API 連物件儲存用的金鑰 |
+| `public-params` | ConfigMap | `public.json`、ICA 公鑰、session 公鑰 |
+| `oauth` | ConfigMap | OAuth App 的 client ID 與網址 |
+
+Secret 不寫成 YAML 檔，不進 repo。`up` 可以重跑：已存在而且內容相同的 Secret 不會動；內容不同時停下來，不會覆蓋。`setup.py` 發現 `deploy/k8s/secrets/` 不是空的就拒絕執行。kubectl 一律指定 `kind-tbibe-vault` context，不會動到你其他的叢集。
+
+刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：
+
+```bash
+python deploy/k8s/cluster.py down
+```
+
 ## 在本機跑一個金鑰機構
 
 ```bash

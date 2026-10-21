@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tbibe-vault
+  labels:
+    app.kubernetes.io/part-of: tbibe-vault
+    # Our own workloads meet the restricted Pod Security Standard (non-root,
+    # read-only root filesystem, no capabilities); warn and audit on it now,
+    # and enforce baseline until every workload has been checked against it.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

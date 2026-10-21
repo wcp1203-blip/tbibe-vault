@@ -38,6 +38,53 @@ jobs:
       - if: always()
         run: docker compose down --volumes
 
+  # Builds the kind cluster from scratch the way the README does. Grows with
+  # each stage-4 piece until it runs the smoke test against the cluster.
+  kind:
+    runs-on: ubuntu-latest
+    env:
+      KIND_VERSION: v0.29.0
+      KUBECTL: kubectl --context kind-tbibe-vault -n tbibe-vault
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+          kind version
+      - run: python deploy/k8s/setup.py
+      # `if` rather than `!`: bash -e ignores a negated command's status.
+      - name: setup.py refuses to overwrite key material
+        run: if python deploy/k8s/setup.py; then exit 1; fi
+      - run: python deploy/k8s/cluster.py up
+      - name: Each authority's share is in its own Secret
+        run: |
+          for i in 1 2 3; do
+            diff <($KUBECTL get secret "authority-$i-share" -o jsonpath='{.data.share}' | base64 -d) \
+              "deploy/k8s/secrets/authority-$i.share"
+          done
+      - name: A second up leaves the Secrets alone
+        run: |
+          python deploy/k8s/cluster.py up | tee up.log
+          grep -q "secret/authority-1-share unchanged" up.log
+      - name: A changed Secret stops up instead of being overwritten
+        run: |
+          $KUBECTL patch secret authority-1-share -p '{"stringData":{"share":"00"}}'
+          if python deploy/k8s/cluster.py up; then exit 1; fi
+          test "$($KUBECTL get secret authority-1-share -o jsonpath='{.data.share}' | base64 -d)" = 00
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl --context kind-tbibe-vault get all,secrets,configmaps -A
+          kubectl --context kind-tbibe-vault get events -A --sort-by=.lastTimestamp
+      - if: always()
+        run: python deploy/k8s/cluster.py down
+
   publish:
     if: github.event_name == 'push'
     needs: compose-smoke

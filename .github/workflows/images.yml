@@ -71,6 +71,7 @@ jobs:
           done
       - run: python deploy/k8s/check_authorities.py
       - run: python deploy/k8s/check_services.py
+      - run: python deploy/k8s/check_gateway.py
       - run: python deploy/k8s/check_storage.py
       - name: A second up leaves the Secrets alone
         run: |
@@ -88,6 +89,8 @@ jobs:
           kubectl --context kind-tbibe-vault get events -A --sort-by=.lastTimestamp
           $KUBECTL logs -l app.kubernetes.io/part-of=tbibe-vault --all-containers --prefix --tail=100
           $KUBECTL logs -l app.kubernetes.io/name=seaweedfs --all-containers --prefix --tail=100
+          $KUBECTL get gateway,httproute,middleware -o yaml
+          kubectl --context kind-tbibe-vault -n traefik logs -l app.kubernetes.io/name=traefik --tail=200
       - if: always()
         run: python deploy/k8s/cluster.py down
 

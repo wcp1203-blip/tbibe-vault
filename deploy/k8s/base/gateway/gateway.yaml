@@ -1,0 +1,22 @@
+# The only way into the cluster: HTTPS on the Gateway, terminated here with
+# the certificate in the gateway-tls Secret. Traefik's websecure entrypoint
+# listens on 8443 and is exposed as NodePort 30443, which kind maps to
+# https://localhost:8443 (ADR-005).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: tbibe-vault
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: websecure
+      port: 8443  # must equal the Traefik entrypoint's port
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same

@@ -1,0 +1,57 @@
+# Values for the Traefik chart, the Gateway API implementation (ADR-005),
+# installed by cluster.py into its own namespace:
+#
+#   helm upgrade --install traefik traefik --repo https://traefik.github.io/charts \
+#     --version 41.7.1 --namespace traefik --create-namespace \
+#     -f deploy/k8s/traefik-values.yaml
+#
+# Traefik only provides the GatewayClass `traefik` and the data plane; the
+# Gateway, HTTPRoutes and Middlewares are ours, in deploy/k8s/base/gateway/.
+
+providers:
+  kubernetesGateway:
+    enabled: true
+  # Only for the Middlewares the HTTPRoutes reference; no IngressRoutes.
+  kubernetesCRD:
+    enabled: true
+    namespaces: [tbibe-vault]
+  kubernetesIngress:
+    enabled: false
+
+gatewayClass:
+  enabled: true
+  name: traefik
+# Our own Gateway, not the chart's default one.
+gateway:
+  enabled: false
+ingressClass:
+  enabled: false
+ingressRoute:
+  dashboard:
+    enabled: false
+api:
+  dashboard: false
+
+ports:
+  # No plain HTTP from outside: the web entrypoint is not on the Service.
+  web:
+    expose:
+      default: false
+  # HTTPS only: the Gateway's listener port must equal this entrypoint's
+  # port, and kind-config.yaml maps NodePort 30443 to localhost:8443.
+  websecure:
+    port: 8443
+    exposedPort: 8443
+    nodePort: 30443
+
+service:
+  spec:
+    type: NodePort
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi

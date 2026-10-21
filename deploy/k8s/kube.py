@@ -12,10 +12,11 @@ from cluster import CONTEXT, NAMESPACE, REGISTRY
 API_IMAGE = f"{REGISTRY}-api:dev"
 
 
-def kubectl(*args: str, input: bytes | None = None) -> str:
-    """Run kubectl in the cluster's namespace; return stdout, raise on failure."""
+def kubectl(*args: str, input: bytes | None = None, namespace: str = NAMESPACE) -> str:
+    """Run kubectl in the cluster's namespace (or `namespace`); return stdout,
+    raise on failure."""
     result = subprocess.run(
-        ["kubectl", "--context", CONTEXT, "-n", NAMESPACE, *args],
+        ["kubectl", "--context", CONTEXT, "-n", namespace, *args],
         input=input,
         capture_output=True,
         check=False,

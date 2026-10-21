@@ -99,3 +99,77 @@ def test_only_the_identity_service_mounts_its_keys(fake_oauth):
         mounted = {v["secret"]["secretName"] for v in pod.get("volumes", []) if "secret" in v}
         if "auth-keys" in mounted:
             assert workload["metadata"]["name"] == "auth"
+
+
+def _filters(rule: dict) -> tuple[set[str], list[str]]:
+    types = {f["type"] for f in rule["filters"]}
+    refs = [f["extensionRef"] for f in rule["filters"] if f["type"] == "ExtensionRef"]
+    middlewares = [r["name"] for r in refs]
+    return types, middlewares
+
+
+def test_routes_match_the_compose_stack(base):
+    routes = {}
+    for route in (d for d in base if d["kind"] == "HTTPRoute"):
+        for rule in route["spec"]["rules"]:
+            (match,) = rule["matches"]
+            (backend,) = rule["backendRefs"]
+            key = (match["path"]["value"], match.get("method"))
+            routes[key] = (backend["name"], backend["port"])
+    expected = {
+        ("/auth", None): ("auth", 8000),
+        ("/api", None): ("api", 8000),
+        ("/", "GET"): ("frontend", 8080),
+    }
+    for i in (1, 2, 3):
+        expected[(f"/authority/{i}/extract", "POST")] = (f"authority-{i}", 8000)
+        expected[(f"/authority/{i}/public", "GET")] = (f"authority-{i}", 8000)
+    assert routes == expected
+
+
+def test_every_route_has_headers_and_a_body_limit(base):
+    for route in (d for d in base if d["kind"] == "HTTPRoute"):
+        for rule in route["spec"]["rules"]:
+            types, middlewares = _filters(rule)
+            path = rule["matches"][0]["path"]["value"]
+            assert "ResponseHeaderModifier" in types, path
+            headers = next(
+                f["responseHeaderModifier"]["set"]
+                for f in rule["filters"]
+                if f["type"] == "ResponseHeaderModifier"
+            )
+            assert {"name": "Strict-Transport-Security", "value": "max-age=31536000"} in headers
+            limits = [m for m in middlewares if m in ("small-body", "upload-body")]
+            assert limits == (["upload-body"] if path == "/api" else ["small-body"]), path
+            limited = "extract-rate-limit" in middlewares
+            assert limited == path.endswith("/extract"), path
+
+
+def test_middlewares_referenced_exist(base):
+    defined = {d["metadata"]["name"] for d in base if d["kind"] == "Middleware"}
+    for route in (d for d in base if d["kind"] == "HTTPRoute"):
+        for rule in route["spec"]["rules"]:
+            assert set(_filters(rule)[1]) <= defined
+
+
+def test_the_only_way_in_is_https_on_the_gateway(base):
+    (gateway,) = [d for d in base if d["kind"] == "Gateway"]
+    (listener,) = gateway["spec"]["listeners"]
+    assert listener["protocol"] == "HTTPS"
+    assert listener["tls"]["certificateRefs"] == [{"kind": "Secret", "name": "gateway-tls"}]
+    services = [d for d in base if d["kind"] == "Service"]
+    assert all(s["spec"].get("type", "ClusterIP") == "ClusterIP" for s in services)
+
+    traefik = yaml.safe_load((_K8S / "traefik-values.yaml").read_text("utf-8"))
+    kind = yaml.safe_load((_K8S / "kind-config.yaml").read_text("utf-8"))
+    assert traefik["ports"]["web"]["expose"] == {"default": False}
+    assert traefik["ports"]["websecure"]["port"] == listener["port"]
+    mapping = kind["nodes"][0]["extraPortMappings"]
+    assert mapping == [
+        {
+            "containerPort": traefik["ports"]["websecure"]["nodePort"],
+            "hostPort": 8443,
+            "listenAddress": "127.0.0.1",
+            "protocol": "TCP",
+        }
+    ]

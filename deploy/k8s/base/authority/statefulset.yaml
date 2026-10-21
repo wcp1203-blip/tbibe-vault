@@ -1,0 +1,77 @@
+# One key authority. Not deployed as is: each of authorities/authority-<i>
+# renames it to authority-<i> and gives it share i, so a Pod's spec only
+# ever names its own authority's Secret (ADR-004).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: authority
+spec:
+  serviceName: authority
+  # At most one Pod per authority: a StatefulSet never runs two Pods with
+  # the same identity at once, even while replacing one.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: authority
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: authority
+    spec:
+      # The authority never talks to the Kubernetes API; without a token a
+      # compromised authority cannot ask it for other Secrets either.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        # Group owner of the mounted share, so the non-root user can read a
+        # file that is not world-readable.
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # Spread the authorities over the nodes, so losing a node takes down
+      # as few of them as possible.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: authority
+      containers:
+        - name: authority
+          image: tbibe-vault-authority:dev
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: AUTHORITY_INDEX
+              value: "0"  # set by each authority-<i>
+            - name: AUTHORITY_SHARE_FILE
+              value: /run/secrets/share/share
+            - name: ICA_PUBLIC_KEY
+              valueFrom:
+                configMapKeyRef:
+                  name: public-params
+                  key: ICA_PUBLIC_KEY
+          volumeMounts:
+            - name: share
+              mountPath: /run/secrets/share
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: share
+          secret:
+            secretName: authority-0-share  # set by each authority-<i>
+            defaultMode: 0440

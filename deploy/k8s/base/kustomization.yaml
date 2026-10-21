@@ -4,5 +4,12 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: tbibe-vault
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: tbibe-vault
+    includeTemplates: true
 resources:
   - namespace.yaml
+  - authorities/authority-1
+  - authorities/authority-2
+  - authorities/authority-3

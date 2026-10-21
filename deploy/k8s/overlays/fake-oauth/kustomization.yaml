@@ -1,0 +1,15 @@
+# Development and CI only: the base plus the simulated OAuth provider, which
+# SIGNS ANYONE IN AS ANYONE (deploy/compose/fake_github.py). cluster.py
+# applies this overlay only when setup.py was run without a GitHub OAuth
+# App, and only then creates the fake-github-script ConfigMap it runs from;
+# the base alone has no trace of it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tbibe-vault
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: tbibe-vault
+    includeTemplates: true
+resources:
+  - ../../base
+  - fake-github.yaml

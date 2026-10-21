@@ -42,7 +42,7 @@ spec:
               app.kubernetes.io/component: authority
       containers:
         - name: authority
-          image: tbibe-vault-authority:dev
+          image: ghcr.io/wcp1203-blip/tbibe-vault-authority:dev
           ports:
             - name: http
               containerPort: 8000

@@ -64,7 +64,15 @@ class S3Storage:
         try:
             self._s3.head_bucket(Bucket=self._bucket)
         except ClientError:
-            self._s3.create_bucket(Bucket=self._bucket)
+            try:
+                self._s3.create_bucket(Bucket=self._bucket)
+            except ClientError as exc:
+                # Another replica starting at the same time created it first.
+                if exc.response["Error"]["Code"] not in (
+                    "BucketAlreadyOwnedByYou",
+                    "BucketAlreadyExists",
+                ):
+                    raise
 
     def put(self, key: str, data: bytes) -> None:
         self._s3.put_object(Bucket=self._bucket, Key=key, Body=data)

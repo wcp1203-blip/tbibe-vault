@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務與前端；入口（Gateway）還沒有部署，所以還不能從叢集外連進來。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik）；NetworkPolicy 與 probe、resources 的細調還沒做。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -115,6 +115,12 @@ python deploy/k8s/check_storage.py
 
 ```bash
 python deploy/k8s/check_services.py
+```
+
+入口用 Gateway API，實作是 Traefik（ADR-005）：`up` 先裝 Gateway API 的 CRD 與 Traefik 的 Helm chart（版本固定在 `deploy/k8s/cluster.py`，設定在 `deploy/k8s/traefik-values.yaml`），Gateway、HTTPRoute 與 Traefik 的 Middleware 在 `deploy/k8s/base/gateway/` 與機構的範本裡。和 compose 一樣只有 `https://localhost:8443` 對外（自簽憑證，`deploy/k8s/secrets/tls.crt`），路由也相同：`/auth/`、`/api/`、`/authority/<i>/`，其餘是網頁前端；取金鑰請求限流、請求大小上限與安全標頭也和 compose 的 Nginx 一致。從叢集外檢查路由、標頭、413、429，以及停掉一個機構時其他路由照常：
+
+```bash
+python deploy/k8s/check_gateway.py
 ```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：
@@ -202,5 +208,6 @@ tbibe-vault logout
 - [ADR-002：物件儲存用 SeaweedFS](docs/adr/002-object-storage.md)
 - [ADR-003：檔案 API 的身分驗證與下載權限](docs/adr/003-file-api-authentication.md)
 - [ADR-004：金鑰機構在 K8s 上，每個機構各一個 StatefulSet](docs/adr/004-key-authorities-on-kubernetes.md)
+- [ADR-005：K8s 的入口用 Gateway API，實作選 Traefik](docs/adr/005-gateway-api-with-traefik.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
 - [開發日誌](docs/devlog/)

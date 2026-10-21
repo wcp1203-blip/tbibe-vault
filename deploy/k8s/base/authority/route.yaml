@@ -1,0 +1,69 @@
+# The authority's two paths on the Gateway. Each authorities/authority-<i>
+# fills in i: /authority/<i>/extract (POST only, rate limited, small body)
+# and /authority/<i>/public (GET only), both to the Service authority-<i>.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: authority
+spec:
+  parentRefs:
+    - name: tbibe-vault
+      sectionName: websecure
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /authority/0/extract  # set by each authority-<i>
+          method: POST
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /extract
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: max-age=31536000
+              - name: X-Content-Type-Options
+                value: nosniff
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: extract-rate-limit
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: small-body
+      backendRefs:
+        - name: authority  # set by each authority-<i>
+          port: 8000
+    - matches:
+        - path:
+            type: Exact
+            value: /authority/0/public  # set by each authority-<i>
+          method: GET
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /public
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: max-age=31536000
+              - name: X-Content-Type-Options
+                value: nosniff
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: small-body
+      backendRefs:
+        - name: authority  # set by each authority-<i>
+          port: 8000

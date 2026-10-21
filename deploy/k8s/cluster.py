@@ -6,8 +6,9 @@
 
 `up` creates the cluster if it does not exist, builds the four images and
 loads them into its nodes, creates the Secrets and ConfigMaps holding key
-material from `deploy/k8s/secrets/`, installs the object storage with Helm,
-applies `deploy/k8s/base/` and waits for the workloads to be ready.
+material from `deploy/k8s/secrets/`, installs the Gateway API CRDs, Traefik
+(the Gateway implementation) and the object storage with Helm, applies
+`deploy/k8s/base/` and waits for the workloads to be ready.
 Running it again rebuilds and reloads the images, restarts our workloads
 onto them, and leaves existing Secrets alone; one whose content differs
 from the local files stops it instead of being overwritten.
@@ -50,6 +51,18 @@ SEAWEEDFS_CHART = "seaweedfs"
 SEAWEEDFS_REPO = "https://seaweedfs.github.io/seaweedfs/helm"
 SEAWEEDFS_VERSION = "4.48.0"
 SEAWEEDFS_VALUES = "deploy/k8s/seaweedfs-values.yaml"
+
+# Entry point: the Gateway API's standard CRDs, and Traefik as the
+# implementation, in its own namespace (ADR-005). Both pinned.
+GATEWAY_API_CRDS = (
+    "https://github.com/kubernetes-sigs/gateway-api/releases/download/"
+    "v1.6.3/standard-install.yaml"
+)
+TRAEFIK_CHART = "traefik"
+TRAEFIK_REPO = "https://traefik.github.io/charts"
+TRAEFIK_VERSION = "41.7.1"
+TRAEFIK_VALUES = "deploy/k8s/traefik-values.yaml"
+TRAEFIK_NAMESPACE = "traefik"
 
 # (tag, build context, Dockerfile), relative to the repository root. The
 # manifests name the images CI publishes to GHCR; the local builds take those
@@ -207,6 +220,16 @@ def _apply_fake_oauth_script() -> None:
     _kubectl("apply", "-f", "-", input=json.dumps(configmap).encode())
 
 
+def _install_gateway_controller() -> None:
+    _kubectl("apply", "--server-side", "-f", GATEWAY_API_CRDS)
+    _run(
+        "helm", "upgrade", "--install", "traefik", TRAEFIK_CHART,
+        "--repo", TRAEFIK_REPO, "--version", TRAEFIK_VERSION,
+        "--kube-context", CONTEXT, "--namespace", TRAEFIK_NAMESPACE, "--create-namespace",
+        "-f", TRAEFIK_VALUES, "--wait", "--timeout", "5m",
+    )  # fmt: skip
+
+
 def _install_storage() -> None:
     _run(
         "helm", "upgrade", "--install", "seaweedfs", SEAWEEDFS_CHART,
@@ -247,6 +270,7 @@ def up() -> None:
     _kubectl("apply", "-f", "deploy/k8s/base/namespace.yaml")
     for obj in objects:
         _create_or_check(obj)
+    _install_gateway_controller()
     _install_storage()
     if fake_oauth:
         _apply_fake_oauth_script()
@@ -257,7 +281,12 @@ def up() -> None:
         # a pulled image and keeps it.
         _kubectl("rollout", "restart", "statefulset,deployment", "-n", NAMESPACE, "-l", PART_OF)
     _wait_for_rollouts()
-    print(f"cluster {CLUSTER} is up; kubectl context {CONTEXT}, namespace {NAMESPACE}")
+    _kubectl(
+        "wait", "gateway/tbibe-vault", "-n", NAMESPACE,
+        "--for=condition=Programmed", "--timeout", "120s",
+    )  # fmt: skip
+    print(f"cluster {CLUSTER} is up at https://localhost:8443; kubectl context {CONTEXT}, "
+          f"namespace {NAMESPACE}")
     if fake_oauth:
         print("sign-in: SIMULATED provider that accepts anyone as anyone (development only)")
 

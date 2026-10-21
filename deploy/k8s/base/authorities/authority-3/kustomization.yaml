@@ -31,3 +31,19 @@ patches:
       - op: add
         path: /spec/selector/app.kubernetes.io~1instance
         value: authority-3
+  # kustomize renames the HTTPRoute but does not know its backendRefs.
+  - target:
+      kind: HTTPRoute
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/matches/0/path/value
+        value: /authority/3/extract
+      - op: replace
+        path: /spec/rules/0/backendRefs/0/name
+        value: authority-3
+      - op: replace
+        path: /spec/rules/1/matches/0/path/value
+        value: /authority/3/public
+      - op: replace
+        path: /spec/rules/1/backendRefs/0/name
+        value: authority-3

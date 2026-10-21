@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik）；NetworkPolicy 與 probe、resources 的細調還沒做。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik）；probe 與 resources 的細調還沒做。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -121,6 +121,24 @@ python deploy/k8s/check_services.py
 
 ```bash
 python deploy/k8s/check_gateway.py
+```
+
+namespace 裡預設拒絕所有進入的連線，我們自己的工作負載也預設不能往外連，再由 `deploy/k8s/base/network/` 的 NetworkPolicy 逐條放行。kind 內建的 CNI（kindnet）透過 kube-network-policies 執行 NetworkPolicy。誰可以連誰：
+
+| 來源 | 可以連到 | 埠 |
+| --- | --- | --- |
+| Gateway（`traefik` namespace 的 Traefik） | 檔案 API、身分驗證服務、各金鑰機構 | 8000 |
+| Gateway | 網頁前端 | 8080 |
+| 檔案 API | 物件儲存（S3） | 8333 |
+| 檔案 API、身分驗證服務 | 叢集的 DNS | 53 |
+| 身分驗證服務 | 叢集外的 HTTPS（GitHub；不含私有網段） | 443 |
+| 身分驗證服務 | 模擬的 OAuth 提供者（只在 fake-oauth 設定裡） | 8000 |
+| 物件儲存 | 自己（經由自己的 Service） | 全部 |
+
+表上沒有的都不通，特別是：金鑰機構之間、機構到物件儲存、檔案 API 與身分驗證服務到機構。金鑰機構與網頁前端完全不能往外連。物件儲存不是我們的工作負載，不限制它往外的連線，但我們的 Pod 都不收它的連線。`tests/test_k8s_manifests.py` 拿這張表逐項比對 NetworkPolicy；從各 Pod 裡實際連一次，確認允許的通、拒絕的不通：
+
+```bash
+python deploy/k8s/check_network.py
 ```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：

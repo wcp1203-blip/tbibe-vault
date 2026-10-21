@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import json
-import secrets
 import subprocess
 import time
 
-from cluster import CONTEXT, NAMESPACE, REGISTRY
-
-API_IMAGE = f"{REGISTRY}-api:dev"
+from cluster import CONTEXT, NAMESPACE
 
 
 def kubectl(*args: str, input: bytes | None = None, namespace: str = NAMESPACE) -> str:
@@ -38,6 +35,12 @@ def ready_pods(selector: str) -> list[dict]:
     return [p for p in pods if "deletionTimestamp" not in p["metadata"] and is_ready(p)]
 
 
+def one_ready_pod(selector: str) -> dict:
+    pods = ready_pods(selector)
+    assert pods, f"no ready Pod with {selector}"
+    return pods[0]
+
+
 def wait_until(condition, what: str, timeout: float = 180) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
@@ -46,58 +49,10 @@ def wait_until(condition, what: str, timeout: float = 180) -> None:
         time.sleep(2)
 
 
-def run_in_pod(
-    script: str,
-    *args: str,
-    image: str = API_IMAGE,
-    env: dict[str, str] | None = None,
-    secret_env: list[str] = (),
-) -> str:
-    """Run a Python `script` in a one-off Pod of `image`, non-root and with no
-    API token, with `env` and the keys of the Secrets `secret_env` in its
-    environment; return the last line it printed. Raises if it fails."""
-    name = f"check-{secrets.token_hex(3)}"
-    pod = {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": name, "labels": {"app.kubernetes.io/part-of": "tbibe-vault-check"}},
-        "spec": {
-            "restartPolicy": "Never",
-            "automountServiceAccountToken": False,
-            "securityContext": {
-                "runAsNonRoot": True,
-                "runAsUser": 10001,
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
-            "containers": [
-                {
-                    "name": "check",
-                    "image": image,
-                    "command": ["python", "-c", script, *args],
-                    "env": [{"name": k, "value": v} for k, v in (env or {}).items()],
-                    "envFrom": [{"secretRef": {"name": s}} for s in secret_env],
-                    "securityContext": {
-                        "allowPrivilegeEscalation": False,
-                        "readOnlyRootFilesystem": True,
-                        "capabilities": {"drop": ["ALL"]},
-                    },
-                }
-            ],
-        },
-    }
-    kubectl("create", "-f", "-", input=json.dumps(pod).encode())
-    try:
-
-        def finished() -> bool:
-            return kubectl("get", "pod", name, "-o", "jsonpath={.status.phase}") in (
-                "Succeeded",
-                "Failed",
-            )
-
-        wait_until(finished, f"{name} to finish", timeout=120)
-        output = kubectl("logs", name).strip()
-        if kubectl("get", "pod", name, "-o", "jsonpath={.status.phase}") == "Failed":
-            raise AssertionError(f"{name} failed: {output}")
-        return output.splitlines()[-1] if output else ""
-    finally:
-        kubectl("delete", "pod", name, "--wait=false")
+def exec_python(pod: str, script: str, *args: str) -> str:
+    """Run a Python `script` inside the running `pod`, with that container's
+    own environment, mounts and network identity; return the last line it
+    printed. `kubectl exec` goes through the API server, so NetworkPolicy
+    applies to the connections the script makes, not to running it."""
+    output = kubectl("exec", pod, "--", "python", "-c", script, *args).strip()
+    return output.splitlines()[-1] if output else ""

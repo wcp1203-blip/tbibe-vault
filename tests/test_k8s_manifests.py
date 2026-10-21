@@ -3,6 +3,7 @@ and without the simulated OAuth provider, and how every workload runs."""
 
 from __future__ import annotations
 
+import ipaddress
 import shutil
 import subprocess
 from pathlib import Path
@@ -49,6 +50,8 @@ def test_the_overlay_only_adds_the_simulated_provider(base, fake_oauth):
     assert _names(fake_oauth) - _names(base) == {
         ("Deployment", "fake-github"),
         ("Service", "fake-github"),
+        ("NetworkPolicy", "auth-to-fake-github"),
+        ("NetworkPolicy", "auth-egress-fake-github"),
     }
     assert _names(base) <= _names(fake_oauth)
 
@@ -173,3 +176,160 @@ def test_the_only_way_in_is_https_on_the_gateway(base):
             "protocol": "TCP",
         }
     ]
+
+
+# --- NetworkPolicy -------------------------------------------------------
+#
+# A small evaluator for the subset of NetworkPolicy these manifests use, so
+# the README's table of who may reach whom is checked against the policies
+# themselves; check_network.py then shows the cluster enforces them.
+
+_NS = "tbibe-vault"
+_TRAEFIK = ("traefik", {"app.kubernetes.io/name": "traefik"})
+_STORAGE = (_NS, {"app.kubernetes.io/component": "seaweedfs-all-in-one"})
+_DNS = ("kube-system", {"k8s-app": "kube-dns"})
+_GITHUB = "140.82.112.3"  # an address of github.com
+
+
+def _selects(selector: dict, labels: dict) -> bool:
+    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
+        return False
+    for expression in selector.get("matchExpressions", []):
+        assert expression["operator"] == "In", expression
+        if labels.get(expression["key"]) not in expression["values"]:
+            return False
+    return True
+
+
+def _peer_matches(peer: dict, namespace: str, labels: dict | None, ip: str | None) -> bool:
+    if "ipBlock" in peer:
+        if ip is None:
+            return False
+        address = ipaddress.ip_address(ip)
+        block = peer["ipBlock"]
+        return address in ipaddress.ip_network(block["cidr"]) and not any(
+            address in ipaddress.ip_network(e) for e in block.get("except", [])
+        )
+    if labels is None:
+        return False
+    if "namespaceSelector" in peer:
+        ns_labels = {"kubernetes.io/metadata.name": namespace}
+        if not _selects(peer["namespaceSelector"], ns_labels):
+            return False
+    elif namespace != _NS:
+        return False
+    return _selects(peer.get("podSelector", {}), labels)
+
+
+def _port_matches(rule: dict, port: int) -> bool:
+    return "ports" not in rule or any(p["port"] == port for p in rule["ports"])
+
+
+def _allowed(policies: list[dict], source, target, port: int) -> bool:
+    """`source`/`target` are (namespace, labels) of a Pod, or an IP string."""
+    def policies_for(endpoint, kind):
+        if isinstance(endpoint, str) or endpoint[0] != _NS:
+            return None  # not in our namespace: no policy applies
+        return [
+            p
+            for p in policies
+            if kind in p["spec"]["policyTypes"] and _selects(p["spec"]["podSelector"], endpoint[1])
+        ]
+
+    def matches(peer, endpoint):
+        if isinstance(endpoint, str):
+            return _peer_matches(peer, "", None, endpoint)
+        return _peer_matches(peer, endpoint[0], endpoint[1], None)
+
+    egress = policies_for(source, "Egress")
+    if egress is not None and egress:
+        if not any(
+            _port_matches(rule, port) and any(matches(peer, target) for peer in rule.get("to", []))
+            for p in egress
+            for rule in p["spec"].get("egress", [])
+        ):
+            return False
+    ingress = policies_for(target, "Ingress")
+    if ingress is not None and ingress:
+        if not any(
+            _port_matches(rule, port)
+            and any(matches(peer, source) for peer in rule.get("from", []))
+            for p in ingress
+            for rule in p["spec"].get("ingress", [])
+        ):
+            return False
+    return True
+
+
+def _pods(docs: list[dict]) -> dict[str, tuple[str, dict]]:
+    pods = {
+        w["metadata"]["name"]: (_NS, w["spec"]["template"]["metadata"]["labels"])
+        for w in _workloads(docs)
+    }
+    return pods | {"traefik": _TRAEFIK, "storage": _STORAGE, "dns": _DNS, "github": _GITHUB}
+
+
+# (source, target, port) that must be allowed; every other pair is denied.
+_ALLOWED = {
+    ("traefik", "api", 8000),
+    ("traefik", "auth", 8000),
+    ("traefik", "frontend", 8080),
+    ("traefik", "authority-1", 8000),
+    ("traefik", "authority-2", 8000),
+    ("traefik", "authority-3", 8000),
+    ("api", "storage", 8333),
+    ("api", "dns", 53),
+    ("auth", "dns", 53),
+    ("auth", "github", 443),
+    ("storage", "storage", 9333),
+    ("storage", "storage", 8333),
+    # The storage's egress is not restricted (default-deny-egress is for our
+    # workloads only), but our Pods' ingress still keeps it out of them.
+    ("storage", "dns", 53),
+    ("storage", "github", 443),
+}
+_FAKE_OAUTH_ALLOWED = {("auth", "fake-github", 8000)}
+_PORTS = {
+    "api": 8000,
+    "auth": 8000,
+    "frontend": 8080,
+    "authority-1": 8000,
+    "authority-2": 8000,
+    "authority-3": 8000,
+    "fake-github": 8000,
+    "storage": 8333,
+    "dns": 53,
+    "github": 443,
+}
+
+
+@pytest.mark.parametrize("overlay", ["base", "fake_oauth"])
+def test_who_may_reach_whom(overlay, request):
+    docs = request.getfixturevalue(overlay)
+    policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
+    pods = _pods(docs)
+    allowed = _ALLOWED | (_FAKE_OAUTH_ALLOWED if overlay == "fake_oauth" else set())
+    sources = [name for name, pod in pods.items() if not isinstance(pod, str) and name != "dns"]
+    targets = [name for name in pods if name != "traefik" and name in _PORTS]
+    def ours(name):
+        return not isinstance(pods[name], str) and pods[name][0] == _NS
+
+    for source in sources:
+        for target in targets:
+            if not (ours(source) or ours(target)):
+                continue  # no policy of ours governs it
+            ports = {_PORTS[target]} | {p for s, t, p in allowed if (s, t) == (source, target)}
+            for port in ports:
+                want = (source, target, port) in allowed
+                got = _allowed(policies, pods[source], pods[target], port)
+                assert got == want, f"{source} -> {target}:{port}: allowed={got}, want {want}"
+
+
+def test_every_workload_is_under_default_deny(fake_oauth):
+    policies = {d["metadata"]["name"]: d for d in fake_oauth if d["kind"] == "NetworkPolicy"}
+    for workload in _workloads(fake_oauth):
+        labels = workload["spec"]["template"]["metadata"]["labels"]
+        for name in ("default-deny-ingress", "default-deny-egress"):
+            assert _selects(policies[name]["spec"]["podSelector"], labels), (
+                f"{workload['metadata']['name']} is not under {name}"
+            )

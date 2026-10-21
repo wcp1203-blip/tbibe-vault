@@ -1,0 +1,25 @@
+# Nothing in the namespace accepts a connection unless a policy here says
+# so, and our own workloads open none unless one says so. The table of who
+# may reach whom is in the README.
+#
+# kind's CNI (kindnet) enforces NetworkPolicy through kube-network-policies;
+# check_network.py shows it does by trying the connections denied here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}  # every Pod, the object storage's included
+  policyTypes: [Ingress]
+---
+# Egress is denied for our workloads only: the object storage reaches its
+# own master and filer through its Service, and is not ours to restrict.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: tbibe-vault
+  policyTypes: [Egress]

@@ -61,3 +61,41 @@ spec:
     - name: http
       port: 8000
       targetPort: http
+---
+# Only the identity service talks to the simulated provider: the browser is
+# never sent there in this setup, and nothing else has a reason to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: auth-to-fake-github
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fake-github
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: auth
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: auth-egress-fake-github
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: auth
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: fake-github
+      ports:
+        - protocol: TCP
+          port: 8000

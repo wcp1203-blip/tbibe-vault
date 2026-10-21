@@ -2,8 +2,8 @@
 
     python deploy/k8s/check_storage.py
 
-With the file API's image, its S3 credentials and its storage code
-(`services/api/storage.py`), from a one-off Pod in the cluster:
+From inside a running file API Pod, with its own endpoint, credentials and
+storage code (`services/api/storage.py`):
 
     the bucket can be created and an object written and read back
     the same request with wrong credentials is refused
@@ -25,10 +25,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from kube import kubectl, ready_pods, run_in_pod, wait_until  # noqa: E402
+from kube import exec_python, kubectl, one_ready_pod, ready_pods, wait_until  # noqa: E402
 
-S3_ENDPOINT = "http://seaweedfs-all-in-one:8333"
-BUCKET = "vault"
+BUCKET = "vault"  # the file API's S3_BUCKET
 STORAGE_POD_LABEL = "app.kubernetes.io/component=seaweedfs-all-in-one"
 
 WRITE = """
@@ -83,13 +82,10 @@ def _replace_storage_pod() -> None:
 
 
 def _run(script: str, key: str) -> str:
-    """Run `script` set up like the file API: its image, endpoint and keys."""
-    return run_in_pod(
-        script,
-        key,
-        env={"S3_ENDPOINT_URL": S3_ENDPOINT, "S3_BUCKET": BUCKET},
-        secret_env=["api-s3-credentials"],
-    )
+    """Run `script` in a file API Pod, as the file API: through the
+    NetworkPolicy that lets it, and only it, reach the storage."""
+    pod = one_ready_pod("app.kubernetes.io/component=api")
+    return exec_python(pod["metadata"]["name"], script, key)
 
 
 def check_cluster_only() -> None:

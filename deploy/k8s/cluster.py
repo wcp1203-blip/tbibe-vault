@@ -6,17 +6,19 @@
 
 `up` creates the cluster if it does not exist, builds the four images and
 loads them into its nodes, creates the Secrets and ConfigMaps holding key
-material from `deploy/k8s/secrets/`, applies `deploy/k8s/base/` and waits
-for the workloads to be ready. Running it again rebuilds and reloads the
-images, restarts the workloads onto them, and leaves existing Secrets alone;
-one whose content differs from the local files stops it instead of being
-overwritten.
+material from `deploy/k8s/secrets/`, installs the object storage with Helm,
+applies `deploy/k8s/base/` and waits for the workloads to be ready.
+Running it again rebuilds and reloads the images, restarts our workloads
+onto them, and leaves existing Secrets alone; one whose content differs
+from the local files stops it instead of being overwritten.
 
 `down` deletes the cluster. The key material stays in `deploy/k8s/secrets/`,
 so the next `up` recreates the same keys.
 
-Needs Docker (running), kind and kubectl. kubectl always runs against the
-`kind-tbibe-vault` context, never whatever context is current.
+Needs Docker (running), kind, kubectl and helm. kubectl and helm always run
+against the `kind-tbibe-vault` context, never whatever context is current,
+and helm installs from the chart repository's URL without adding it to your
+local repository list.
 """
 
 from __future__ import annotations
@@ -36,7 +38,14 @@ CLUSTER = "tbibe-vault"
 CONTEXT = f"kind-{CLUSTER}"
 NAMESPACE = "tbibe-vault"
 LABELS = {"app.kubernetes.io/part-of": "tbibe-vault"}
+PART_OF = "app.kubernetes.io/part-of=tbibe-vault"
 KIND_CONFIG = "deploy/k8s/kind-config.yaml"
+
+# Object storage: the official SeaweedFS chart, pinned (ADR-002).
+SEAWEEDFS_CHART = "seaweedfs"
+SEAWEEDFS_REPO = "https://seaweedfs.github.io/seaweedfs/helm"
+SEAWEEDFS_VERSION = "4.48.0"
+SEAWEEDFS_VALUES = "deploy/k8s/seaweedfs-values.yaml"
 
 # (tag, build context, Dockerfile), relative to the repository root; the same
 # tags the compose stack builds.
@@ -137,7 +146,7 @@ def _kubectl(*args: str, **kwargs):
 
 
 def _require_tools() -> None:
-    missing = [tool for tool in ("docker", "kind", "kubectl") if shutil.which(tool) is None]
+    missing = [tool for tool in ("docker", "kind", "kubectl", "helm") if shutil.which(tool) is None]
     if missing:
         sys.exit(f"not installed or not on PATH: {', '.join(missing)}")
     if _run("docker", "info", check=False, quiet=True).returncode != 0:
@@ -172,6 +181,15 @@ def _create_or_check(obj: dict) -> None:
     print(f"{kind}/{name} unchanged")
 
 
+def _install_storage() -> None:
+    _run(
+        "helm", "upgrade", "--install", "seaweedfs", SEAWEEDFS_CHART,
+        "--repo", SEAWEEDFS_REPO, "--version", SEAWEEDFS_VERSION,
+        "--kube-context", CONTEXT, "--namespace", NAMESPACE,
+        "-f", SEAWEEDFS_VALUES, "--wait", "--timeout", "5m",
+    )  # fmt: skip
+
+
 def _wait_for_rollouts() -> None:
     names = _kubectl("get", "statefulset", "-n", NAMESPACE, "-o", "name", quiet=True)
     for name in names.stdout.decode().split():
@@ -198,11 +216,13 @@ def up() -> None:
     _kubectl("apply", "-f", "deploy/k8s/base/namespace.yaml")
     for obj in objects:
         _create_or_check(obj)
+    _install_storage()
     _kubectl("apply", "-k", "deploy/k8s/base")
     if existed:
         # The images were reloaded under the same tags; running Pods keep
-        # the old ones until they are replaced.
-        _kubectl("rollout", "restart", "statefulset", "-n", NAMESPACE)
+        # the old ones until they are replaced. Only ours: the storage runs
+        # a pulled image and keeps it.
+        _kubectl("rollout", "restart", "statefulset", "-n", NAMESPACE, "-l", PART_OF)
     _wait_for_rollouts()
     print(f"cluster {CLUSTER} is up; kubectl context {CONTEXT}, namespace {NAMESPACE}")
 

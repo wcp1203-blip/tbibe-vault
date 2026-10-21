@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，並部署 3 個金鑰機構；其他服務與入口還沒有部署。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構與物件儲存；檔案 API、身分驗證服務、前端與入口還沒有部署。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -101,6 +101,12 @@ Secret 不寫成 YAML 檔，不進 repo。`up` 可以重跑：已存在而且內
 
 ```bash
 python deploy/k8s/check_authorities.py
+```
+
+物件儲存用官方的 SeaweedFS Helm chart（版本固定在 `deploy/k8s/cluster.py` 的 `SEAWEEDFS_VERSION`，設定在 `deploy/k8s/seaweedfs-values.yaml`），和 compose 一樣是單一 Pod（all-in-one），資料放在 PVC 上。S3 帳號設定來自 Secret `storage-s3-config`，不寫在 values 檔裡；S3 端點 `http://seaweedfs-all-in-one:8333` 只在叢集內。`up` 直接用 chart 的網址安裝，不會改動你本機的 helm repo 清單。檢查 bucket 與物件的讀寫、錯的金鑰被拒絕，以及刪掉儲存的 Pod 後物件還在：
+
+```bash
+python deploy/k8s/check_storage.py
 ```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：

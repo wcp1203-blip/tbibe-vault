@@ -1,0 +1,72 @@
+# Values for the official SeaweedFS chart (ADR-002), installed by cluster.py:
+#
+#   helm upgrade --install seaweedfs seaweedfs \
+#     --repo https://seaweedfs.github.io/seaweedfs/helm --version 4.48.0 \
+#     --namespace tbibe-vault -f deploy/k8s/seaweedfs-values.yaml
+#
+# One all-in-one Pod (master, volume, filer and S3 gateway), the same shape
+# as the compose stack's single container. The S3 endpoint is
+# http://seaweedfs-all-in-one:8333, inside the cluster only.
+
+global:
+  seaweedfs:
+    # The chart's ClusterRole only serves a master migration this setup
+    # never does; nothing here talks to the Kubernetes API.
+    createClusterRole: false
+    automountServiceAccountToken: false
+
+# The all-in-one Pod replaces the separate components, which the chart
+# enables by default.
+master:
+  enabled: false
+volume:
+  enabled: false
+filer:
+  enabled: false
+
+allInOne:
+  enabled: true
+  # The chart's own ServiceAccount, created without a token, rather than
+  # the namespace's default one.
+  serviceAccountName: seaweedfs
+  updateStrategy:
+    type: Recreate  # one Pod on a ReadWriteOnce volume
+
+  s3:
+    enabled: true
+    enableAuth: true
+    # Created by cluster.py from deploy/k8s/secrets/s3.json, under the key
+    # seaweedfs_s3_config the chart reads; the keys never appear in a values
+    # file.
+    existingConfigSecret: storage-s3-config
+
+  data:
+    type: persistentVolumeClaim
+    size: 2Gi
+    # null: the cluster's default StorageClass (kind's local-path).
+    storageClass: null
+
+  service:
+    type: ClusterIP
+
+  podSecurityContext:
+    enabled: true
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    enabled: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

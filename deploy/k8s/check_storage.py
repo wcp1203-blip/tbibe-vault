@@ -41,10 +41,23 @@ assert storage.get(sys.argv[1]) == data, "read back differs"
 print(hashlib.sha256(data).hexdigest())
 """
 
+# A replaced storage Pod turns Ready on its master alone (the chart's probe
+# only checks the master's port), so its S3 gateway may not be listening
+# yet: retry for up to two minutes on connection errors, and only on those.
 READ = """
-import hashlib, os, sys
+import hashlib, os, sys, time
+from botocore.exceptions import EndpointConnectionError
 from services.api.storage import S3Storage
-data = S3Storage(os.environ["S3_BUCKET"], os.environ["S3_ENDPOINT_URL"]).get(sys.argv[1])
+storage = S3Storage(os.environ["S3_BUCKET"], os.environ["S3_ENDPOINT_URL"])
+deadline = time.monotonic() + 120
+while True:
+    try:
+        data = storage.get(sys.argv[1])
+        break
+    except EndpointConnectionError:
+        if time.monotonic() > deadline:
+            raise
+        time.sleep(2)
 assert data is not None, "object is gone"
 print(hashlib.sha256(data).hexdigest())
 """

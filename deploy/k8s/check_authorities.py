@@ -18,15 +18,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import sys
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from cluster import CONTEXT, NAMESPACE, SECRETS  # noqa: E402
+from cluster import SECRETS  # noqa: E402
+from kube import kubectl, ready_pods, wait_until  # noqa: E402
 
 # Runs inside the authority's container, which has Python and nothing else.
 IN_POD = """
@@ -43,24 +42,13 @@ print(json.dumps({
 """
 
 
-def _kubectl(*args: str) -> str:
-    result = subprocess.run(
-        ["kubectl", "--context", CONTEXT, "-n", NAMESPACE, *args],
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"kubectl {' '.join(args)}: {result.stderr.decode().strip()}")
-    return result.stdout.decode()
-
-
 def _local_share_sha256(i: int) -> str:
     return hashlib.sha256((SECRETS / f"authority-{i}.share").read_bytes().strip()).hexdigest()
 
 
 def check_authority(i: int, public: dict) -> None:
     pod = f"authority-{i}-0"
-    seen = json.loads(_kubectl("exec", pod, "--", "python", "-c", IN_POD))
+    seen = json.loads(kubectl("exec", pod, "--", "python", "-c", IN_POD))
     assert seen["public"] == {"index": i, "v": public["vk"][str(i)], "w": public["wk"][str(i)]}, (
         f"{pod}: /public does not match public.json"
     )
@@ -68,7 +56,7 @@ def check_authority(i: int, public: dict) -> None:
     assert seen["share_sha256"] == _local_share_sha256(i), f"{pod} holds the wrong share"
     assert not seen["api_token"], f"{pod} has a Kubernetes API token"
 
-    spec = json.loads(_kubectl("get", "pod", pod, "-o", "json"))["spec"]
+    spec = json.loads(kubectl("get", "pod", pod, "-o", "json"))["spec"]
     named = {v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v}
     for container in spec["containers"]:
         for env in container.get("env", []):
@@ -79,30 +67,16 @@ def check_authority(i: int, public: dict) -> None:
     print(f"{pod}: /public matches, sees only its own share, no API token")
 
 
-def _pod_state(pod: str) -> tuple[str, bool]:
-    status = json.loads(_kubectl("get", "pod", pod, "-o", "json"))
-    ready = any(
-        c["type"] == "Ready" and c["status"] == "True"
-        for c in status["status"].get("conditions", [])
-    )
-    return status["metadata"]["uid"], ready
-
-
 def check_replacement(i: int, public: dict) -> None:
     pod = f"authority-{i}-0"
-    old_uid, _ = _pod_state(pod)
-    _kubectl("delete", "pod", pod, "--wait=true")
-    deadline = time.monotonic() + 180
-    while True:
-        try:
-            uid, ready = _pod_state(pod)
-        except RuntimeError:  # not recreated yet
-            uid, ready = None, False
-        if uid not in (None, old_uid) and ready:
-            break
-        if time.monotonic() > deadline:
-            raise AssertionError(f"{pod} was not replaced by a ready Pod")
-        time.sleep(2)
+    old_uid = json.loads(kubectl("get", "pod", pod, "-o", "json"))["metadata"]["uid"]
+    kubectl("delete", "pod", pod, "--wait=true")
+
+    def replaced() -> bool:
+        pods = ready_pods(f"statefulset.kubernetes.io/pod-name={pod}")
+        return bool(pods) and pods[0]["metadata"]["uid"] != old_uid
+
+    wait_until(replaced, f"{pod} to be replaced by a ready Pod")
     print(f"{pod} deleted and replaced")
     check_authority(i, public)
 

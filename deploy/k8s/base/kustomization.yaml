@@ -13,3 +13,6 @@ resources:
   - authorities/authority-1
   - authorities/authority-2
   - authorities/authority-3
+  - api
+  - auth
+  - frontend

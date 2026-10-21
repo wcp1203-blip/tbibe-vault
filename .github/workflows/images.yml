@@ -70,6 +70,7 @@ jobs:
               "deploy/k8s/secrets/authority-$i.share"
           done
       - run: python deploy/k8s/check_authorities.py
+      - run: python deploy/k8s/check_services.py
       - run: python deploy/k8s/check_storage.py
       - name: A second up leaves the Secrets alone
         run: |

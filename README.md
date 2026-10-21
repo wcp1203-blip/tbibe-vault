@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構與物件儲存；檔案 API、身分驗證服務、前端與入口還沒有部署。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務與前端；入口（Gateway）還沒有部署，所以還不能從叢集外連進來。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -107,6 +107,14 @@ python deploy/k8s/check_authorities.py
 
 ```bash
 python deploy/k8s/check_storage.py
+```
+
+檔案 API、身分驗證服務、前端各是一個 Deployment（各 2 個副本）加 Service，金鑰以檔案掛入、設定來自 ConfigMap，容器強化與 compose 相同（非 root、唯讀根檔案系統、移除所有 capabilities、不允許提權），也都不帶 K8s API 的 token。manifest 寫的是 CI 推到 GHCR 的 image 名稱（`ghcr.io/wcp1203-blip/tbibe-vault-<服務>`），本機 build 的版本用同樣的名稱加上 CI 不會推的 `dev` tag，再 `kind load` 進叢集。
+
+`setup.py` 沒有給 GitHub OAuth App 時，`up` 套用 `deploy/k8s/overlays/fake-oauth/`：在基本設定之外多部署模擬的 OAuth 提供者，程式碼從 `deploy/compose/fake_github.py` 建成 ConfigMap 掛進去，和 compose 一樣不進任何 image。給了 OAuth App 時只套用 `deploy/k8s/base/`，叢集裡不會有模擬提供者的任何資源。檢查各服務 Ready、叢集內互相呼叫得到，以及由一個檔案 API 副本上傳、另一個副本列出與下載的結果一致：
+
+```bash
+python deploy/k8s/check_services.py
 ```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：

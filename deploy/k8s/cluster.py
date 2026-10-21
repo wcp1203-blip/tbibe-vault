@@ -32,6 +32,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+import keymaterial  # noqa: E402
+
 ROOT = HERE.parent.parent
 SECRETS = HERE / "secrets"
 CLUSTER = "tbibe-vault"
@@ -47,14 +51,23 @@ SEAWEEDFS_REPO = "https://seaweedfs.github.io/seaweedfs/helm"
 SEAWEEDFS_VERSION = "4.48.0"
 SEAWEEDFS_VALUES = "deploy/k8s/seaweedfs-values.yaml"
 
-# (tag, build context, Dockerfile), relative to the repository root; the same
-# tags the compose stack builds.
+# (tag, build context, Dockerfile), relative to the repository root. The
+# manifests name the images CI publishes to GHCR; the local builds take those
+# names with the tag `dev`, which CI never pushes, so the cluster runs what
+# was just built and loaded.
+REGISTRY = "ghcr.io/wcp1203-blip/tbibe-vault"
 IMAGES = [
-    ("tbibe-vault-authority:dev", ".", "services/authority/Dockerfile"),
-    ("tbibe-vault-api:dev", ".", "services/api/Dockerfile"),
-    ("tbibe-vault-auth:dev", ".", "services/auth/Dockerfile"),
-    ("tbibe-vault-frontend:dev", "frontend", "frontend/Dockerfile"),
+    (f"{REGISTRY}-authority:dev", ".", "services/authority/Dockerfile"),
+    (f"{REGISTRY}-api:dev", ".", "services/api/Dockerfile"),
+    (f"{REGISTRY}-auth:dev", ".", "services/auth/Dockerfile"),
+    (f"{REGISTRY}-frontend:dev", "frontend", "frontend/Dockerfile"),
 ]
+
+# Applied when the key material uses the simulated OAuth provider; the base
+# alone when it uses a GitHub OAuth App.
+BASE = "deploy/k8s/base"
+FAKE_OAUTH_OVERLAY = "deploy/k8s/overlays/fake-oauth"
+FAKE_OAUTH_SCRIPT = "deploy/compose/fake_github.py"
 
 
 def _secret(name: str, files: dict[str, bytes], type_: str = "Opaque") -> dict:
@@ -181,6 +194,19 @@ def _create_or_check(obj: dict) -> None:
     print(f"{kind}/{name} unchanged")
 
 
+def _apply_fake_oauth_script() -> None:
+    """The simulated provider's code, as a ConfigMap its Pod mounts. Code, not
+    key material, so it is replaced whenever it changes."""
+    manifest = _kubectl(
+        "create", "configmap", "fake-github-script", "-n", NAMESPACE,
+        f"--from-file={FAKE_OAUTH_SCRIPT}", "--dry-run=client", "-o", "json",
+        quiet=True,
+    ).stdout  # fmt: skip
+    configmap = json.loads(manifest)
+    configmap["metadata"]["labels"] = LABELS
+    _kubectl("apply", "-f", "-", input=json.dumps(configmap).encode())
+
+
 def _install_storage() -> None:
     _run(
         "helm", "upgrade", "--install", "seaweedfs", SEAWEEDFS_CHART,
@@ -191,7 +217,10 @@ def _install_storage() -> None:
 
 
 def _wait_for_rollouts() -> None:
-    names = _kubectl("get", "statefulset", "-n", NAMESPACE, "-o", "name", quiet=True)
+    names = _kubectl(
+        "get", "statefulset,deployment", "-n", NAMESPACE, "-l", PART_OF, "-o", "name",
+        quiet=True,
+    )  # fmt: skip
     for name in names.stdout.decode().split():
         _kubectl("rollout", "status", name, "-n", NAMESPACE, "--timeout", "180s")
 
@@ -201,6 +230,8 @@ def up() -> None:
     if not (SECRETS / "settings.json").exists():
         sys.exit(f"no key material in {SECRETS}; run python deploy/k8s/setup.py first")
     objects = key_material_objects(SECRETS)
+    settings = json.loads((SECRETS / "settings.json").read_text("ascii"))
+    fake_oauth = keymaterial.uses_fake_oauth(settings)
 
     existed = _cluster_exists()
     if existed:
@@ -217,14 +248,18 @@ def up() -> None:
     for obj in objects:
         _create_or_check(obj)
     _install_storage()
-    _kubectl("apply", "-k", "deploy/k8s/base")
+    if fake_oauth:
+        _apply_fake_oauth_script()
+    _kubectl("apply", "-k", FAKE_OAUTH_OVERLAY if fake_oauth else BASE)
     if existed:
         # The images were reloaded under the same tags; running Pods keep
         # the old ones until they are replaced. Only ours: the storage runs
         # a pulled image and keeps it.
-        _kubectl("rollout", "restart", "statefulset", "-n", NAMESPACE, "-l", PART_OF)
+        _kubectl("rollout", "restart", "statefulset,deployment", "-n", NAMESPACE, "-l", PART_OF)
     _wait_for_rollouts()
     print(f"cluster {CLUSTER} is up; kubectl context {CONTEXT}, namespace {NAMESPACE}")
+    if fake_oauth:
+        print("sign-in: SIMULATED provider that accepts anyone as anyone (development only)")
 
 
 def down() -> None:

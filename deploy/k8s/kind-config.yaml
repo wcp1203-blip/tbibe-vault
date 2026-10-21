@@ -1,0 +1,22 @@
+# kind cluster for TB-IBE Vault. Created and deleted by cluster.py:
+#
+#   python deploy/k8s/cluster.py up
+#   python deploy/k8s/cluster.py down
+#
+# Two workers, so the key authorities and the other services can land on
+# different nodes and a node can be taken away in the fault-tolerance demo.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: tbibe-vault
+nodes:
+  - role: control-plane
+    # The Gateway's HTTPS listener will be exposed as NodePort 30443, which
+    # this maps to https://localhost:8443 on the host, the same address as
+    # the compose stack. Bound to loopback only, not to the LAN.
+    extraPortMappings:
+      - containerPort: 30443
+        hostPort: 8443
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+  - role: worker
+  - role: worker

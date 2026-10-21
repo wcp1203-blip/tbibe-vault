@@ -1,0 +1,212 @@
+"""Create or delete the kind cluster for TB-IBE Vault.
+
+    python deploy/k8s/setup.py          # once: generate key material
+    python deploy/k8s/cluster.py up
+    python deploy/k8s/cluster.py down
+
+`up` creates the cluster if it does not exist, builds the four images and
+loads them into its nodes, applies `deploy/k8s/base/`, and creates the
+Secrets and ConfigMaps holding key material from `deploy/k8s/secrets/`.
+Running it again rebuilds and reloads the images and leaves existing Secrets
+alone; one whose content differs from the local files stops it instead of
+being overwritten.
+
+`down` deletes the cluster. The key material stays in `deploy/k8s/secrets/`,
+so the next `up` recreates the same keys.
+
+Needs Docker (running), kind and kubectl. kubectl always runs against the
+`kind-tbibe-vault` context, never whatever context is current.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+SECRETS = HERE / "secrets"
+CLUSTER = "tbibe-vault"
+CONTEXT = f"kind-{CLUSTER}"
+NAMESPACE = "tbibe-vault"
+LABELS = {"app.kubernetes.io/part-of": "tbibe-vault"}
+KIND_CONFIG = "deploy/k8s/kind-config.yaml"
+
+# (tag, build context, Dockerfile), relative to the repository root; the same
+# tags the compose stack builds.
+IMAGES = [
+    ("tbibe-vault-authority:dev", ".", "services/authority/Dockerfile"),
+    ("tbibe-vault-api:dev", ".", "services/api/Dockerfile"),
+    ("tbibe-vault-auth:dev", ".", "services/auth/Dockerfile"),
+    ("tbibe-vault-frontend:dev", "frontend", "frontend/Dockerfile"),
+]
+
+
+def _secret(name: str, files: dict[str, bytes], type_: str = "Opaque") -> dict:
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": name, "namespace": NAMESPACE, "labels": LABELS},
+        "type": type_,
+        "data": {key: base64.b64encode(value).decode("ascii") for key, value in files.items()},
+    }
+
+
+def _config_map(name: str, values: dict[str, str]) -> dict:
+    return {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": name, "namespace": NAMESPACE, "labels": LABELS},
+        "data": values,
+    }
+
+
+def key_material_objects(directory: Path) -> list[dict]:
+    """The Secrets and ConfigMaps for the key material `setup.py` wrote.
+
+    Each authority's share is in its own Secret, so a Pod can be given one
+    share without being able to read the others."""
+    settings = json.loads((directory / "settings.json").read_text("ascii"))
+    public_json = (directory / "public.json").read_text("ascii")
+    n = json.loads(public_json)["n"]
+
+    def read(name: str) -> bytes:
+        return (directory / name).read_bytes()
+
+    shares = [
+        _secret(f"authority-{i}-share", {"share": read(f"authority-{i}.share")})
+        for i in range(1, n + 1)
+    ]
+    return [
+        *shares,
+        _secret(
+            "auth-keys",
+            {
+                "ica.key": read("ica.key"),
+                "session.key": read("session.key"),
+                "github_client_secret": read("github_client_secret"),
+            },
+        ),
+        _secret(
+            "gateway-tls",
+            {"tls.crt": read("tls.crt"), "tls.key": read("tls.key")},
+            type_="kubernetes.io/tls",
+        ),
+        # The key name is the one the SeaweedFS chart reads its S3 identities from.
+        _secret("storage-s3-config", {"seaweedfs_s3_config": read("s3.json")}),
+        _secret(
+            "api-s3-credentials",
+            {
+                "AWS_ACCESS_KEY_ID": settings["S3_ACCESS_KEY"].encode("ascii"),
+                "AWS_SECRET_ACCESS_KEY": settings["S3_SECRET_KEY"].encode("ascii"),
+            },
+        ),
+        _config_map(
+            "public-params",
+            {
+                "public.json": public_json,
+                "ICA_PUBLIC_KEY": settings["ICA_PUBLIC_KEY"],
+                "SESSION_PUBLIC_KEY": settings["SESSION_PUBLIC_KEY"],
+            },
+        ),
+        _config_map(
+            "oauth",
+            {
+                "GITHUB_CLIENT_ID": settings["OAUTH_CLIENT_ID"],
+                "GITHUB_WEB_URL": settings.get("OAUTH_WEB_URL", "https://github.com"),
+                "GITHUB_API_URL": settings.get("OAUTH_API_URL", "https://api.github.com"),
+            },
+        ),
+    ]
+
+
+def _run(*command: str, input: bytes | None = None, check: bool = True, quiet: bool = False):
+    if not quiet:
+        print("+ " + " ".join(command), flush=True)
+    return subprocess.run(command, cwd=ROOT, input=input, check=check, capture_output=quiet)
+
+
+def _kubectl(*args: str, **kwargs):
+    return _run("kubectl", "--context", CONTEXT, *args, **kwargs)
+
+
+def _require_tools() -> None:
+    missing = [tool for tool in ("docker", "kind", "kubectl") if shutil.which(tool) is None]
+    if missing:
+        sys.exit(f"not installed or not on PATH: {', '.join(missing)}")
+    if _run("docker", "info", check=False, quiet=True).returncode != 0:
+        sys.exit("Docker is not running")
+
+
+def _cluster_exists() -> bool:
+    listed = _run("kind", "get", "clusters", quiet=True).stdout.decode()
+    return CLUSTER in listed.split()
+
+
+def _create_or_check(obj: dict) -> None:
+    """Create `obj`, or leave an identical one alone; never overwrite."""
+    kind, name = obj["kind"].lower(), obj["metadata"]["name"]
+    live = _kubectl("get", kind, name, "-n", NAMESPACE, "-o", "json", check=False, quiet=True)
+    if live.returncode != 0:
+        if b"NotFound" not in live.stderr:
+            sys.exit(live.stderr.decode())
+        created = _kubectl(
+            "create", "-f", "-", input=json.dumps(obj).encode(), check=False, quiet=True
+        )
+        if created.returncode != 0:
+            sys.exit(created.stderr.decode())
+        print(f"{kind}/{name} created")
+        return
+    current = json.loads(live.stdout)
+    if current.get("data", {}) != obj["data"] or current.get("type") != obj.get("type"):
+        sys.exit(
+            f"{kind}/{name} in the cluster differs from {SECRETS} and was not replaced. "
+            f"To replace it: kubectl --context {CONTEXT} -n {NAMESPACE} delete {kind} {name}"
+        )
+    print(f"{kind}/{name} unchanged")
+
+
+def up() -> None:
+    _require_tools()
+    if not (SECRETS / "settings.json").exists():
+        sys.exit(f"no key material in {SECRETS}; run python deploy/k8s/setup.py first")
+    objects = key_material_objects(SECRETS)
+
+    if _cluster_exists():
+        print(f"cluster {CLUSTER} already exists")
+    else:
+        _run("kind", "create", "cluster", "--config", KIND_CONFIG, "--wait", "120s")
+
+    for tag, context, dockerfile in IMAGES:
+        _run("docker", "build", "-f", dockerfile, "-t", tag, context)
+    _run("kind", "load", "docker-image", "--name", CLUSTER, *(tag for tag, _, _ in IMAGES))
+
+    _kubectl("apply", "-k", "deploy/k8s/base")
+    for obj in objects:
+        _create_or_check(obj)
+    print(f"cluster {CLUSTER} is up; kubectl context {CONTEXT}, namespace {NAMESPACE}")
+
+
+def down() -> None:
+    _require_tools()
+    if not _cluster_exists():
+        print(f"cluster {CLUSTER} does not exist")
+        return
+    _run("kind", "delete", "cluster", "--name", CLUSTER)
+    print(f"key material is kept in {SECRETS}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=["up", "down"])
+    args = parser.parse_args()
+    {"up": up, "down": down}[args.command]()
+
+
+if __name__ == "__main__":
+    main()

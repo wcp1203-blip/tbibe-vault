@@ -1,6 +1,8 @@
 """File API: stores and serves encrypted envelopes.
 
-    GET  /healthz
+    GET  /healthz        liveness: the process answers
+    GET  /readyz         readiness: 503 while the object storage cannot be
+                         reached, so no traffic is sent to this replica
     POST /files          body: a TBV1 envelope; header X-Recipient: the
                          recipient's identity. Returns the file id.
     GET  /files          the caller's own files
@@ -22,6 +24,7 @@ hash is used in storage keys.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -30,12 +33,15 @@ from datetime import datetime
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from services import session
 from tbibe import hybrid
 
 from .storage import S3Storage, Storage
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _ID_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -55,8 +61,9 @@ class Settings:
         session_public_key = Ed25519PublicKey.from_public_bytes(
             bytes.fromhex(os.environ["SESSION_PUBLIC_KEY"])
         )
+        # The bucket is made by the first readiness check, not here, so the
+        # service starts even while the storage is down (#33).
         storage = S3Storage(os.environ["S3_BUCKET"], os.environ.get("S3_ENDPOINT_URL"))
-        storage.ensure_bucket()
         limit = int(os.environ.get("MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
         return cls(storage=storage, session_public_key=session_public_key, max_upload_bytes=limit)
 
@@ -97,6 +104,17 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    # Not part of liveness: a storage outage must take the replicas out of
+    # the Service, not have the kubelet restart every one of them.
+    @app.get("/readyz")
+    def readyz() -> JSONResponse:
+        try:
+            storage.check()
+        except Exception as exc:
+            log.warning("not ready: object storage unavailable: %s", exc)
+            return JSONResponse({"status": "storage unavailable"}, status_code=503)
+        return JSONResponse({"status": "ok"})
 
     def signed_in(
         request: Request,

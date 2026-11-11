@@ -46,6 +46,30 @@ def test_healthz(client):
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
+class _Unreachable(MemoryStorage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = True
+
+    def check(self) -> None:
+        if self.down:
+            raise ConnectionError("storage unreachable")
+
+
+def test_not_ready_while_storage_is_down_but_still_alive():
+    storage = _Unreachable()
+    settings = Settings(storage=storage, session_public_key=SESSION_KEY.public_key())
+    client = TestClient(create_app(settings))
+
+    assert client.get("/readyz").status_code == 503
+    assert client.get("/healthz").status_code == 200
+
+    storage.down = False
+    response = client.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_upload_then_download(client):
     envelope = _envelope(b"hello")
     response = client.post("/files", content=envelope, headers=BOB | TO_ALICE)

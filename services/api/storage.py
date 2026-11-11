@@ -22,6 +22,10 @@ class Storage(Protocol):
 
     def list(self, prefix: str) -> list[ObjectInfo]: ...
 
+    def check(self) -> None:
+        """Raise unless the store can serve requests now."""
+        ...
+
 
 class MemoryStorage:
     def __init__(self) -> None:
@@ -41,6 +45,9 @@ class MemoryStorage:
             if key.startswith(prefix)
         ]
 
+    def check(self) -> None:
+        pass
+
 
 class S3Storage:
     """Any S3-compatible store. Credentials come from the standard
@@ -56,6 +63,20 @@ class S3Storage:
             endpoint_url=endpoint_url,
             region_name="us-east-1",
             config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3}),
+        )
+        # For check(): one attempt and short timeouts, so a readiness probe
+        # gets an answer within its own timeout instead of waiting out the
+        # retries and botocore's 60 s defaults.
+        self._probe = boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            region_name="us-east-1",
+            config=Config(
+                s3={"addressing_style": "path"},
+                retries={"total_max_attempts": 1},
+                connect_timeout=1,
+                read_timeout=1,
+            ),
         )
 
     def ensure_bucket(self) -> None:
@@ -73,6 +94,19 @@ class S3Storage:
                     "BucketAlreadyExists",
                 ):
                     raise
+
+    def check(self) -> None:
+        """The store answers and the bucket exists. Creates the bucket when
+        it is missing, so a replica started while the store was down, or
+        before anything created it, becomes ready once the store is back."""
+        from botocore.exceptions import ClientError
+
+        try:
+            self._probe.head_bucket(Bucket=self._bucket)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] not in ("404", "NoSuchBucket"):
+                raise
+            self.ensure_bucket()
 
     def put(self, key: str, data: bytes) -> None:
         self._s3.put_object(Bucket=self._bucket, Key=key, Body=data)

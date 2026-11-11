@@ -74,6 +74,7 @@ jobs:
       - run: python deploy/k8s/check_network.py
       - run: python deploy/k8s/check_gateway.py
       - run: python deploy/k8s/check_storage.py
+      - run: python deploy/k8s/check_probes.py
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log

@@ -29,6 +29,7 @@ from kube import exec_python, kubectl, one_ready_pod, ready_pods, wait_until  # 
 
 BUCKET = "vault"  # the file API's S3_BUCKET
 STORAGE_POD_LABEL = "app.kubernetes.io/component=seaweedfs-all-in-one"
+API_POD_LABEL = "app.kubernetes.io/component=api"
 
 WRITE = """
 import hashlib, os, sys
@@ -97,7 +98,7 @@ def _replace_storage_pod() -> None:
 def _run(script: str, key: str) -> str:
     """Run `script` in a file API Pod, as the file API: through the
     NetworkPolicy that lets it, and only it, reach the storage."""
-    pod = one_ready_pod("app.kubernetes.io/component=api")
+    pod = one_ready_pod(API_POD_LABEL)
     return exec_python(pod["metadata"]["name"], script, key)
 
 
@@ -122,6 +123,12 @@ def main() -> None:
     refused = _run(WRONG_CREDENTIALS, key)
     print(f"wrong credentials refused ({refused})")
     _replace_storage_pod()
+    # The file API Pods are NotReady from when their readiness check finds
+    # the storage gone until its S3 gateway answers again (#33). They may
+    # also not have noticed yet, which is what the retry in READ is for.
+    wait_until(
+        lambda: bool(ready_pods(API_POD_LABEL)), "a file API Pod to be Ready again", timeout=180
+    )
     assert _run(READ, key) == written, "the object changed across the restart"
     print(f"{key} survived the storage Pod being replaced")
     print("storage check passed")

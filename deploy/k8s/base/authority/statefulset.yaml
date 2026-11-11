@@ -60,11 +60,37 @@ spec:
             - name: share
               mountPath: /run/secrets/share
               readOnly: true
+          # Up to 60 s to start before liveness counts.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          # Restarted after about 30 s without an answer: a hung process,
+          # not a slow request, which takes well under a second.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          # Sizes measured, not guessed: docs/devlog/2026-11-11.md.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 192Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

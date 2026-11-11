@@ -86,6 +86,45 @@ def test_every_workload_is_hardened(fake_oauth):
             assert "readinessProbe" in container, name
 
 
+def _quantity(value: str) -> float:
+    units = {"m": 1e-3, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30}
+    for suffix, factor in units.items():
+        if value.endswith(suffix):
+            return float(value[: -len(suffix)]) * factor
+    return float(value)
+
+
+def test_every_container_has_probes_and_bounded_resources(fake_oauth):
+    for workload in _workloads(fake_oauth):
+        for container in workload["spec"]["template"]["spec"]["containers"]:
+            name = container["name"]
+            for probe in ("livenessProbe", "readinessProbe"):
+                assert container[probe]["httpGet"]["port"] == "http", (name, probe)
+            # Liveness only asks whether the process answers: a dependency
+            # being down must not restart the replicas that depend on it.
+            assert container["livenessProbe"]["httpGet"]["path"] == "/healthz", name
+            resources = container["resources"]
+            for kind in ("cpu", "memory"):
+                request = _quantity(str(resources["requests"][kind]))
+                limit = _quantity(str(resources["limits"][kind]))
+                assert 0 < request <= limit, (name, kind)
+
+
+def test_python_services_wait_for_startup_before_liveness(fake_oauth):
+    for workload in _workloads(fake_oauth):
+        (container,) = workload["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "frontend":
+            continue  # Nginx with static files: up as soon as it starts
+        startup = container["startupProbe"]
+        assert startup["periodSeconds"] * startup["failureThreshold"] >= 60, container["name"]
+
+
+def test_file_api_readiness_follows_the_object_storage(base):
+    (api,) = [w for w in _workloads(base) if w["metadata"]["name"] == "api"]
+    (container,) = api["spec"]["template"]["spec"]["containers"]
+    assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+
+
 def test_each_authority_holds_only_its_own_share(base):
     for i in (1, 2, 3):
         (authority,) = [w for w in _workloads(base) if w["metadata"]["name"] == f"authority-{i}"]

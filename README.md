@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik）；probe 與 resources 的細調還沒做。
+階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik），每個容器都有 probe 與 resource requests / limits。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
 
@@ -139,6 +139,12 @@ namespace 裡預設拒絕所有進入的連線，我們自己的工作負載也�
 
 ```bash
 python deploy/k8s/check_network.py
+```
+
+每個容器都有 liveness 與 readiness probe，打各服務的 `/healthz`；Python 的服務另有 startupProbe，啟動最多給 60 秒，期間 liveness 不算。檔案 API 的 readiness 改打 `/readyz`，會實際問一次物件儲存：連不到時 Pod 變成 NotReady、從 Service 移出，恢復後自動回來；liveness 不看物件儲存，所以儲存故障不會讓檔案 API 被一直重啟。每個容器都設 CPU 與記憶體的 requests 與 limits，數值是量出來的，量法與數字見 `docs/devlog/2026-11-11.md`，CPU 用 `python scripts/measure_cpu.py` 重量。印出每個容器到目前為止的記憶體峰值與 CPU 被節流的次數、把物件儲存縮到 0 確認檔案 API 變 NotReady 再恢復，以及凍結一個機構的行程、確認它被 liveness 重啟（需要 `docker`，從 kind 的節點送 `SIGSTOP`）：
+
+```bash
+python deploy/k8s/check_probes.py
 ```
 
 刪除叢集（金鑰材料留在本機，下次 `up` 會用同一份）：

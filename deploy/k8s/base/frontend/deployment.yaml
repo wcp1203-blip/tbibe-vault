@@ -31,11 +31,30 @@ spec:
             # Nginx's pid file and temporary files; the rest is read-only.
             - name: tmp
               mountPath: /tmp
+          # Restarted after about 30 s without an answer: a hung process,
+          # not a slow request, which takes well under a second.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          # Sizes measured, not guessed: docs/devlog/2026-11-11.md.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

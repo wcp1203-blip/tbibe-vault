@@ -44,10 +44,10 @@ docker compose -f deploy/compose/docker-compose.yml up --build --wait
 只有 Nginx 對外開埠（`https://localhost:8443`，自簽憑證），路由是 `/auth/`、`/api/` 與 `/authority/<i>/`，其餘是網頁前端。跑一次完整流程驗證：
 
 ```bash
-python deploy/compose/smoke_test.py
+python deploy/smoke_test.py compose
 ```
 
-smoke test 用和 `tbibe-vault` 相同的客戶端程式，讓兩個使用者經由身分驗證服務登入、寄檔、取金鑰並解密。停掉一個機構後再跑一次，仍然會通過：
+smoke test 用和 `tbibe-vault` 相同的客戶端程式，讓兩個使用者經由身分驗證服務登入、寄檔、取金鑰並解密，再以瀏覽器的方式登入、讀到同一份檔案列表。compose 與 kind 共用這一份程式，參數決定讀哪一邊的公開參數與憑證；入口不是 `https://localhost:8443` 時加 `--base https://<主機>:<埠>`。停掉一個機構後再跑一次，仍然會通過：
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml stop authority-2
@@ -69,13 +69,37 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-階段 4 進行中：目前會建叢集、載入 image、寫入金鑰材料的 Secret，部署 3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik），每個容器都有 probe 與 resource requests / limits。
+和 compose 相同的整套服務跑在本機的 kind 叢集上：3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik），連線以 NetworkPolicy 限制，每個容器都有 probe 與 resource requests / limits。
 
-需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。第一次先產生金鑰材料：
+需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。從零開始到跑完 smoke test 是三個指令；第一次 `up` 要建叢集、build image、裝 chart，在 CI 上大約三分半鐘：
 
 ```bash
 python deploy/k8s/setup.py
 ```
+
+```bash
+python deploy/k8s/cluster.py up
+```
+
+```bash
+python deploy/smoke_test.py kind
+```
+
+刪掉一個機構的 Pod、不讓它補回來，smoke test 仍然會通過（門檻是 2）；跑完再把它放回來：
+
+```bash
+kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 --replicas=0
+```
+
+```bash
+kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 --replicas=1
+```
+
+CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`。以下是每一部分的細節。
+
+### 金鑰材料與叢集
+
+`setup.py` 產生金鑰材料：
 
 產生的東西和 compose 的 `setup.py` 相同，放在 `deploy/k8s/secrets/`（已列在 `.gitignore`），另外多一個 `settings.json`。要用真的 GitHub 登入時，參數也和 compose 相同。
 

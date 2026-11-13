@@ -27,19 +27,19 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python deploy/compose/setup.py
       - run: docker compose up -d --build --wait
-      - run: python deploy/compose/smoke_test.py
+      - run: python deploy/smoke_test.py compose
       - name: Smoke test with one authority down
         run: |
           docker compose stop authority-2
-          python deploy/compose/smoke_test.py
+          python deploy/smoke_test.py compose
       - name: Container logs
         if: failure()
         run: docker compose logs --no-color
       - if: always()
         run: docker compose down --volumes
 
-  # Builds the kind cluster from scratch the way the README does. Grows with
-  # each stage-4 piece until it runs the smoke test against the cluster.
+  # Builds the kind cluster from scratch the way the README does, checks each
+  # piece, and runs the same smoke test as the compose job against it.
   kind:
     runs-on: ubuntu-latest
     env:
@@ -75,6 +75,16 @@ jobs:
       - run: python deploy/k8s/check_gateway.py
       - run: python deploy/k8s/check_storage.py
       - run: python deploy/k8s/check_probes.py
+      - run: python deploy/smoke_test.py kind
+      # The compose job's `stop authority-2`: its Pod is deleted and, with the
+      # StatefulSet at zero, not replaced, so the key comes from the other two.
+      - name: Smoke test with one authority's Pod deleted
+        run: |
+          $KUBECTL scale statefulset authority-2 --replicas=0
+          $KUBECTL wait pod/authority-2-0 --for=delete --timeout=120s
+          python deploy/smoke_test.py kind
+          $KUBECTL scale statefulset authority-2 --replicas=1
+          $KUBECTL rollout status statefulset/authority-2 --timeout=180s
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log

@@ -6,4 +6,4 @@ refer to that benchmark's conventions (BLS12-381 via py_ecc, RFC 9380
 hashing, compressed encodings, exact operation counting).
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

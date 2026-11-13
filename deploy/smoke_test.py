@@ -1,6 +1,13 @@
-"""Smoke test against the running compose stack, entirely over HTTPS.
+"""Smoke test against the running stack, entirely over HTTPS.
 
-    python deploy/compose/smoke_test.py
+    python deploy/smoke_test.py compose      # docker compose stack
+    python deploy/smoke_test.py kind         # kind cluster
+    python deploy/smoke_test.py kind --base https://HOST:PORT
+
+Both stacks answer at https://localhost:8443 by default; what differs is
+where their key material is (`deploy/compose/secrets/` or
+`deploy/k8s/secrets/`): the test reads the public parameters and the TLS
+certificate from there, nothing secret.
 
 Two users sign in through the identity service, one sends the other a file,
 and the recipient lists it, gets their key from the authorities and decrypts
@@ -9,12 +16,14 @@ recipient then signs in as a browser would and reads the same list through
 the web frontend's requests. Nothing here holds a signing key: tokens and
 tags come from the identity service.
 
-Signing in needs the simulated OAuth provider (`fake_github.py`), which is
-what `setup.py` configures unless it was given a real GitHub OAuth App.
+Signing in needs the simulated OAuth provider (`compose/fake_github.py`),
+which is what each stack's `setup.py` configures unless it was given a real
+GitHub OAuth App.
 """
 
 from __future__ import annotations
 
+import argparse
 import secrets
 import sys
 import threading
@@ -31,8 +40,8 @@ from services import session
 from services.auth.app import STATE_COOKIE
 
 HERE = Path(__file__).resolve().parent
-SECRETS = HERE / "secrets"
-BASE = "https://localhost:8443"
+STACK_SECRETS = {"compose": HERE / "compose" / "secrets", "kind": HERE / "k8s" / "secrets"}
+DEFAULT_BASE = "https://localhost:8443"
 FAKE_PROVIDER_HOST = "fake-github"
 
 
@@ -76,9 +85,9 @@ def _sign_in(config: vault.Config, name: str) -> str:
     return receive_token(config.auth_url, open_browser=open_browser, timeout=30)
 
 
-def _check_web(config: vault.Config, name: str, expected_file_id: str) -> None:
+def _check_web(config: vault.Config, base: str, name: str, expected_file_id: str) -> None:
     """The frontend is served, and its requests work on the session cookie."""
-    with httpx.Client(base_url=BASE, verify=config.verify, timeout=30) as http:
+    with httpx.Client(base_url=base, verify=config.verify, timeout=30) as http:
         page = http.get("/")
         assert page.status_code == 200 and "TB-IBE Vault" in page.text, "frontend is not served"
         assert "default-src 'self'" in page.headers.get("content-security-policy", "")
@@ -106,14 +115,14 @@ def _check_web(config: vault.Config, name: str, expected_file_id: str) -> None:
         assert upload.status_code == 401, "the session cookie was accepted for an upload"
 
 
-def main() -> None:
-    public = keys.load_public(SECRETS / "public.json")
+def run(base: str, secrets_dir: Path) -> None:
+    public = keys.load_public(secrets_dir / "public.json")
     config = vault.Config(
-        auth_url=f"{BASE}/auth",
-        api_url=f"{BASE}/api",
-        authorities={i: f"{BASE}/authority/{i}" for i in range(1, public.n + 1)},
+        auth_url=f"{base}/auth",
+        api_url=f"{base}/api",
+        authorities={i: f"{base}/authority/{i}" for i in range(1, public.n + 1)},
         public=public,
-        verify=str(SECRETS / "tls.crt"),
+        verify=str(secrets_dir / "tls.crt"),
     )
     plaintext = secrets.token_bytes(64 * 1024)
 
@@ -136,10 +145,10 @@ def main() -> None:
     else:
         raise AssertionError("someone other than the recipient downloaded the file")
 
-    _check_web(config, "alice", sent["id"])
+    _check_web(config, base, "alice", sent["id"])
     print("alice sees the file through the web frontend's requests")
 
-    with httpx.Client(base_url=BASE, verify=config.verify, timeout=30) as http:
+    with httpx.Client(base_url=base, verify=config.verify, timeout=30) as http:
         anonymous = http.post("/api/files", content=b"", headers={"X-Recipient": "a@example.com"})
         assert anonymous.status_code == 401, f"expected 401, got {anonymous.status_code}"
         no_token = http.post("/auth/cert")
@@ -148,6 +157,16 @@ def main() -> None:
         assert oversized.status_code == 413, f"expected 413, got {oversized.status_code}"
 
     print("smoke test passed")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("stack", choices=sorted(STACK_SECRETS), help="whose key material to use")
+    parser.add_argument(
+        "--base", default=DEFAULT_BASE, help=f"entry point (default {DEFAULT_BASE})"
+    )
+    args = parser.parse_args()
+    run(args.base.rstrip("/"), STACK_SECRETS[args.stack])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
-"""The Kubernetes manifests, as kustomize renders them: what is deployed with
-and without the simulated OAuth provider, and how every workload runs."""
+"""The Kubernetes manifests, as kustomize renders them from what
+`cluster.py` generates: what is deployed with and without the simulated OAuth
+provider, for different numbers of key authorities, and how every workload
+runs."""
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import shutil
 import subprocess
@@ -16,6 +19,10 @@ _REGISTRY = "ghcr.io/wcp1203-blip/tbibe-vault"
 
 pytestmark = pytest.mark.skipif(shutil.which("kubectl") is None, reason="needs kubectl")
 
+_spec = importlib.util.spec_from_file_location("cluster", _K8S / "cluster.py")
+cluster = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cluster)
+
 
 def _render(path: Path) -> list[dict]:
     out = subprocess.run(
@@ -25,13 +32,32 @@ def _render(path: Path) -> list[dict]:
 
 
 @pytest.fixture(scope="module")
-def base():
-    return _render(_K8S / "base")
+def render(tmp_path_factory):
+    """Render what `cluster.py up` applies for `n` authorities, with or
+    without the simulated provider."""
+    rendered = {}
+
+    def render(n: int, fake_oauth: bool) -> list[dict]:
+        if (n, fake_oauth) not in rendered:
+            out = tmp_path_factory.mktemp(f"generated-{n}-{fake_oauth}")
+            rendered[n, fake_oauth] = _render(cluster.write_manifests(out, n, fake_oauth))
+        return rendered[n, fake_oauth]
+
+    return render
 
 
 @pytest.fixture(scope="module")
-def fake_oauth():
-    return _render(_K8S / "overlays" / "fake-oauth")
+def base(render):
+    return render(3, False)
+
+
+@pytest.fixture(scope="module")
+def fake_oauth(render):
+    return render(3, True)
+
+
+def _authorities(n: int) -> list[str]:
+    return [f"authority-{i}" for i in range(1, n + 1)]
 
 
 def _names(docs: list[dict]) -> set[tuple[str, str]]:
@@ -56,18 +82,40 @@ def test_the_overlay_only_adds_the_simulated_provider(base, fake_oauth):
     assert _names(base) <= _names(fake_oauth)
 
 
-def test_services_and_replicas(base):
-    replicas = {d["metadata"]["name"]: d["spec"]["replicas"] for d in _workloads(base)}
-    assert replicas == {
-        "api": 2,
-        "auth": 2,
-        "frontend": 2,
-        "authority-1": 1,
-        "authority-2": 1,
-        "authority-3": 1,
-    }
-    services = {d["metadata"]["name"] for d in base if d["kind"] == "Service"}
-    assert services == {"api", "auth", "frontend", "authority-1", "authority-2", "authority-3"}
+@pytest.mark.parametrize("n", [3, 5])
+def test_services_and_replicas(n, render):
+    docs = render(n, False)
+    replicas = {d["metadata"]["name"]: d["spec"]["replicas"] for d in _workloads(docs)}
+    assert replicas == {"api": 2, "auth": 2, "frontend": 2} | dict.fromkeys(_authorities(n), 1)
+    services = {d["metadata"]["name"] for d in docs if d["kind"] == "Service"}
+    assert services == {"api", "auth", "frontend", *_authorities(n)}
+
+
+def test_the_base_alone_has_no_authority():
+    """Without the generated kustomization there is nothing to say how many."""
+    docs = _render(_K8S / "base")
+    assert not [w for w in _workloads(docs) if w["kind"] == "StatefulSet"]
+
+
+@pytest.mark.parametrize("n", [3, 5])
+def test_the_identity_service_issues_a_tag_per_authority(n, render):
+    (auth,) = [w for w in _workloads(render(n, True)) if w["metadata"]["name"] == "auth"]
+    (container,) = auth["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["AUTHORITY_COUNT"] == str(n)
+
+
+def test_generated_manifests_replace_only_their_own_output(tmp_path):
+    someone_elses = tmp_path / "kustomization.yaml"
+    someone_elses.write_text("resources: []\n", "utf-8")
+    with pytest.raises(FileExistsError):
+        cluster.write_manifests(tmp_path, 3, False)
+    assert someone_elses.read_text("utf-8") == "resources: []\n"
+
+    out = tmp_path / "out"
+    cluster.write_manifests(out, 5, False)
+    cluster.write_manifests(out, 3, False)
+    assert sorted(p.name for p in out.glob("authority-*")) == _authorities(3)
 
 
 def test_every_workload_is_hardened(fake_oauth):
@@ -125,9 +173,11 @@ def test_file_api_readiness_follows_the_object_storage(base):
     assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
 
 
-def test_each_authority_holds_only_its_own_share(base):
-    for i in (1, 2, 3):
-        (authority,) = [w for w in _workloads(base) if w["metadata"]["name"] == f"authority-{i}"]
+@pytest.mark.parametrize("n", [3, 5])
+def test_each_authority_holds_only_its_own_share(n, render):
+    docs = render(n, False)
+    for i in range(1, n + 1):
+        (authority,) = [w for w in _workloads(docs) if w["metadata"]["name"] == f"authority-{i}"]
         pod = authority["spec"]["template"]["spec"]
         secrets = [v["secret"]["secretName"] for v in pod["volumes"] if "secret" in v]
         assert secrets == [f"authority-{i}-share"]
@@ -150,9 +200,10 @@ def _filters(rule: dict) -> tuple[set[str], list[str]]:
     return types, middlewares
 
 
-def test_routes_match_the_compose_stack(base):
+@pytest.mark.parametrize("n", [3, 5])
+def test_routes_match_the_compose_stack(n, render):
     routes = {}
-    for route in (d for d in base if d["kind"] == "HTTPRoute"):
+    for route in (d for d in render(n, False) if d["kind"] == "HTTPRoute"):
         for rule in route["spec"]["rules"]:
             (match,) = rule["matches"]
             (backend,) = rule["backendRefs"]
@@ -163,7 +214,7 @@ def test_routes_match_the_compose_stack(base):
         ("/api", None): ("api", 8000),
         ("/", "GET"): ("frontend", 8080),
     }
-    for i in (1, 2, 3):
+    for i in range(1, n + 1):
         expected[(f"/authority/{i}/extract", "POST")] = (f"authority-{i}", 8000)
         expected[(f"/authority/{i}/public", "GET")] = (f"authority-{i}", 8000)
     assert routes == expected
@@ -313,9 +364,6 @@ _ALLOWED = {
     ("traefik", "api", 8000),
     ("traefik", "auth", 8000),
     ("traefik", "frontend", 8080),
-    ("traefik", "authority-1", 8000),
-    ("traefik", "authority-2", 8000),
-    ("traefik", "authority-3", 8000),
     ("api", "storage", 8333),
     ("api", "dns", 53),
     ("auth", "dns", 53),
@@ -332,9 +380,6 @@ _PORTS = {
     "api": 8000,
     "auth": 8000,
     "frontend": 8080,
-    "authority-1": 8000,
-    "authority-2": 8000,
-    "authority-3": 8000,
     "fake-github": 8000,
     "storage": 8333,
     "dns": 53,
@@ -342,14 +387,18 @@ _PORTS = {
 }
 
 
-@pytest.mark.parametrize("overlay", ["base", "fake_oauth"])
-def test_who_may_reach_whom(overlay, request):
-    docs = request.getfixturevalue(overlay)
+@pytest.mark.parametrize(("n", "with_fake_oauth"), [(3, False), (3, True), (5, True)])
+def test_who_may_reach_whom(n, with_fake_oauth, render):
+    """The Gateway reaches every authority; nothing else does, the
+    authorities included: each other, whatever their number."""
+    docs = render(n, with_fake_oauth)
     policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
     pods = _pods(docs)
-    allowed = _ALLOWED | (_FAKE_OAUTH_ALLOWED if overlay == "fake_oauth" else set())
+    allowed = _ALLOWED | {("traefik", a, 8000) for a in _authorities(n)}
+    allowed |= _FAKE_OAUTH_ALLOWED if with_fake_oauth else set()
+    port_of = _PORTS | dict.fromkeys(_authorities(n), 8000)
     sources = [name for name, pod in pods.items() if not isinstance(pod, str) and name != "dns"]
-    targets = [name for name in pods if name != "traefik" and name in _PORTS]
+    targets = [name for name in pods if name != "traefik" and name in port_of]
     def ours(name):
         return not isinstance(pods[name], str) and pods[name][0] == _NS
 
@@ -357,7 +406,7 @@ def test_who_may_reach_whom(overlay, request):
         for target in targets:
             if not (ours(source) or ours(target)):
                 continue  # no policy of ours governs it
-            ports = {_PORTS[target]} | {p for s, t, p in allowed if (s, t) == (source, target)}
+            ports = {port_of[target]} | {p for s, t, p in allowed if (s, t) == (source, target)}
             for port in ports:
                 want = (source, target, port) in allowed
                 got = _allowed(policies, pods[source], pods[target], port)

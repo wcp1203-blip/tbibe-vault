@@ -1,16 +1,20 @@
-# Key authority 2: the StatefulSet and Service authority-2, holding share 2
-# and nothing else. StatefulSet ordinals start at 0 and authority numbers at
-# 1, so its one Pod is authority-2-0.
+# Key authority ${i}: the StatefulSet and Service authority-${i}, holding share
+# ${i} and nothing else. StatefulSet ordinals start at 0 and authority numbers
+# at 1, so its one Pod is authority-${i}-0.
+#
+# A template, not a kustomization: cluster.py writes one copy per authority
+# into deploy/k8s/generated/, with ${i} the authority's number and
+# ${template} the path to deploy/k8s/base/authority.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../../authority
-nameSuffix: "-2"
+  - ${template}
+nameSuffix: "-${i}"
 # On the Pods but not in every selector: the spread constraint must keep
 # matching all the authorities. The selectors get it from the patches.
 labels:
   - pairs:
-      app.kubernetes.io/instance: authority-2
+      app.kubernetes.io/instance: authority-${i}
     includeTemplates: true
 patches:
   - target:
@@ -18,32 +22,32 @@ patches:
     patch: |-
       - op: add
         path: /spec/selector/matchLabels/app.kubernetes.io~1instance
-        value: authority-2
+        value: authority-${i}
       - op: replace
         path: /spec/template/spec/containers/0/env/0/value
-        value: "2"
+        value: "${i}"
       - op: replace
         path: /spec/template/spec/volumes/0/secret/secretName
-        value: authority-2-share
+        value: authority-${i}-share
   - target:
       kind: Service
     patch: |-
       - op: add
         path: /spec/selector/app.kubernetes.io~1instance
-        value: authority-2
+        value: authority-${i}
   # kustomize renames the HTTPRoute but does not know its backendRefs.
   - target:
       kind: HTTPRoute
     patch: |-
       - op: replace
         path: /spec/rules/0/matches/0/path/value
-        value: /authority/2/extract
+        value: /authority/${i}/extract
       - op: replace
         path: /spec/rules/0/backendRefs/0/name
-        value: authority-2
+        value: authority-${i}
       - op: replace
         path: /spec/rules/1/matches/0/path/value
-        value: /authority/2/public
+        value: /authority/${i}/public
       - op: replace
         path: /spec/rules/1/backendRefs/0/name
-        value: authority-2
+        value: authority-${i}

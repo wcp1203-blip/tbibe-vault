@@ -24,12 +24,24 @@ keymaterial = _load("keymaterial", _DEPLOY / "keymaterial.py")
 cluster = _load("cluster", _DEPLOY / "k8s" / "cluster.py")
 
 
-@pytest.fixture(scope="module")
-def material(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("secrets")
-    settings = keymaterial.generate(directory)
+@pytest.fixture(scope="module", params=[(3, 2), (5, 3)], ids=["n3-t2", "n5-t3"])
+def material(request, tmp_path_factory):
+    n, t = request.param
+    directory = tmp_path_factory.mktemp(f"secrets-{n}-{t}")
+    settings = keymaterial.generate(directory, n=n, t=t)
     (directory / "settings.json").write_text(json.dumps(settings), "ascii")
     return directory
+
+
+def _n(material: Path) -> int:
+    return json.loads((material / "public.json").read_text("ascii"))["n"]
+
+
+@pytest.mark.parametrize(("n", "t"), [(3, 1), (3, 4), (1, 1)])
+def test_generate_refuses_a_threshold_that_protects_nothing(n, t, tmp_path):
+    with pytest.raises(ValueError):
+        keymaterial.generate(tmp_path / "secrets", n=n, t=t)
+    assert not (tmp_path / "secrets").exists()
 
 
 def _decoded(obj: dict) -> dict[str, bytes]:
@@ -45,8 +57,10 @@ def test_generate_refuses_to_overwrite(material):
 
 def test_each_share_is_alone_in_its_own_secret(material):
     objects = {obj["metadata"]["name"]: obj for obj in cluster.key_material_objects(material)}
-    shares = {(material / f"authority-{i}.share").read_bytes() for i in (1, 2, 3)}
-    for i in (1, 2, 3):
+    indices = range(1, _n(material) + 1)
+    shares = {(material / f"authority-{i}.share").read_bytes() for i in indices}
+    assert len(shares) == len(indices)
+    for i in indices:
         assert _decoded(objects[f"authority-{i}-share"]) == {
             "share": (material / f"authority-{i}.share").read_bytes()
         }
@@ -77,7 +91,9 @@ def test_secrets_and_config_match_the_files(material):
     assert s3_config["identities"][0]["credentials"][0]["accessKey"] == settings["S3_ACCESS_KEY"]
 
     public = objects["public-params"]["data"]
-    assert json.loads(public["public.json"])["n"] == 3
+    assert json.loads(public["public.json"]) == json.loads(
+        (material / "public.json").read_text("ascii")
+    )
     assert public["ICA_PUBLIC_KEY"] == settings["ICA_PUBLIC_KEY"]
     assert objects["oauth"]["data"]["GITHUB_WEB_URL"] == keymaterial.FAKE_OAUTH_URL
 

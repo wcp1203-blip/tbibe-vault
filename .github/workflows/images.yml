@@ -39,9 +39,17 @@ jobs:
         run: docker compose down --volumes
 
   # Builds the kind cluster from scratch the way the README does, checks each
-  # piece, and runs the same smoke test as the compose job against it.
+  # piece, and runs the same smoke test as the compose job against it; once
+  # with the default 3 authorities and threshold 2, once with 5 and 3.
   kind:
+    name: kind (n=${{ matrix.n }}, t=${{ matrix.t }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: 3, t: 2}
+          - {n: 5, t: 3}
     env:
       KIND_VERSION: v0.29.0
       KUBECTL: kubectl --context kind-tbibe-vault -n tbibe-vault
@@ -58,14 +66,15 @@ jobs:
           sudo install kind /usr/local/bin/kind
           kind version
           helm version  # preinstalled on the runner
-      - run: python deploy/k8s/setup.py
+      - run: python deploy/k8s/setup.py --n ${{ matrix.n }} --t ${{ matrix.t }}
       # `if` rather than `!`: bash -e ignores a negated command's status.
       - name: setup.py refuses to overwrite key material
         run: if python deploy/k8s/setup.py; then exit 1; fi
       - run: python deploy/k8s/cluster.py up
-      - name: Each authority's share is in its own Secret
+      - name: One authority per share, each share in its own Secret
         run: |
-          for i in 1 2 3; do
+          test "$($KUBECTL get statefulset -l app.kubernetes.io/component=authority -o name | wc -l)" = ${{ matrix.n }}
+          for i in $(seq 1 ${{ matrix.n }}); do
             diff <($KUBECTL get secret "authority-$i-share" -o jsonpath='{.data.share}' | base64 -d) \
               "deploy/k8s/secrets/authority-$i.share"
           done
@@ -76,15 +85,11 @@ jobs:
       - run: python deploy/k8s/check_storage.py
       - run: python deploy/k8s/check_probes.py
       - run: python deploy/smoke_test.py kind
-      # The compose job's `stop authority-2`: its Pod is deleted and, with the
-      # StatefulSet at zero, not replaced, so the key comes from the other two.
-      - name: Smoke test with one authority's Pod deleted
-        run: |
-          $KUBECTL scale statefulset authority-2 --replicas=0
-          $KUBECTL wait pod/authority-2-0 --for=delete --timeout=120s
-          python deploy/smoke_test.py kind
-          $KUBECTL scale statefulset authority-2 --replicas=1
-          $KUBECTL rollout status statefulset/authority-2 --timeout=180s
+      # The compose job's `stop authority-2`, taken to the threshold: with
+      # n - t authorities' Pods deleted and not replaced the smoke test still
+      # passes, with one more it is refused the key, and it passes again
+      # once they are back.
+      - run: python deploy/k8s/check_threshold.py
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log

@@ -90,6 +90,11 @@ jobs:
       # passes, with one more it is refused the key, and it passes again
       # once they are back.
       - run: python deploy/k8s/check_threshold.py
+      # A short run of the fault-tolerance demo with a fixed seed: single Pod
+      # deletions, exactly t, below t, back, and a drained worker, with a
+      # client decrypting throughout.
+      - name: Fault-tolerance demo, short
+        run: python deploy/k8s/chaos.py --seed 1 --rounds 2 --hold 8 --report chaos.json
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log

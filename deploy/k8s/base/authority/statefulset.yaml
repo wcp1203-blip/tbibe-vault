@@ -1,10 +1,14 @@
-# One key authority. Not deployed as is: each of authorities/authority-<i>
-# renames it to authority-<i> and gives it share i, so a Pod's spec only
-# ever names its own authority's Secret (ADR-004).
+# One key authority. Not deployed as is: cluster.py renders one copy per
+# share from authority-instance.yaml.in, which renames it to authority-<i>
+# and gives it share i, so a Pod's spec only ever names its own authority's
+# Secret (ADR-004).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: authority
+  # So the authorities can be listed with -l, as the kind job counts them.
+  labels:
+    app.kubernetes.io/component: authority
 spec:
   serviceName: authority
   # At most one Pod per authority: a StatefulSet never runs two Pods with

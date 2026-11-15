@@ -34,6 +34,7 @@ from cryptography.x509.oid import NameOID
 
 from services import dealer
 
+# Authorities and threshold when none are given; compose always runs these.
 N, K = 3, 2
 # Where the identity service reaches the simulated provider; the same
 # service name and port in compose and in the cluster.
@@ -125,16 +126,20 @@ def generate(
     directory: Path,
     github_client_id: str | None = None,
     github_client_secret_file: Path | None = None,
+    n: int = N,
+    t: int = K,
 ) -> dict[str, str]:
-    """Write fresh key material into `directory`, which must be empty or
-    missing; return the settings: public keys, S3 credentials and OAuth."""
+    """Write fresh key material for `n` authorities with threshold `t` into
+    `directory`, which must be empty or missing; return the settings: public
+    keys, S3 credentials and OAuth."""
+    check_threshold(n, t)
     if directory.exists() and any(directory.iterdir()):
         raise FileExistsError(
             f"{directory} is not empty; delete it to generate fresh key material"
         )
     directory.mkdir(parents=True, exist_ok=True)
 
-    dealer.deal(N, K, directory)
+    dealer.deal(n, t, directory)
     settings = {
         "ICA_PUBLIC_KEY": _write_signing_key(directory, "ica.key"),
         "SESSION_PUBLIC_KEY": _write_signing_key(directory, "session.key"),
@@ -146,9 +151,24 @@ def generate(
     return settings
 
 
-def parse_args(description: str, callback_url: str) -> argparse.Namespace:
-    """The setup scripts' shared command line: the optional GitHub OAuth App."""
+def check_threshold(n: int, t: int) -> None:
+    """Refuse a threshold that would let one authority issue keys alone, or
+    one that no set of authorities can meet."""
+    if not 2 <= t <= n:
+        raise ValueError(f"need 2 <= t <= n, got n={n}, t={t}")
+
+
+def parse_args(
+    description: str, callback_url: str, authorities: bool = False
+) -> argparse.Namespace:
+    """The setup scripts' shared command line: the optional GitHub OAuth App,
+    and with `authorities` the number of authorities and the threshold."""
     parser = argparse.ArgumentParser(description=description)
+    if authorities:
+        parser.add_argument("--n", type=int, default=N, help=f"key authorities (default {N})")
+        parser.add_argument(
+            "--t", type=int, default=K, help=f"threshold, 2 <= t <= n (default {K})"
+        )
     parser.add_argument("--github-client-id")
     parser.add_argument(
         "--github-client-secret-file",
@@ -158,11 +178,19 @@ def parse_args(description: str, callback_url: str) -> argparse.Namespace:
     args = parser.parse_args()
     if bool(args.github_client_id) != bool(args.github_client_secret_file):
         parser.error("--github-client-id and --github-client-secret-file go together")
+    if authorities:
+        try:
+            check_threshold(args.n, args.t)
+        except ValueError as exc:
+            parser.error(str(exc))
     return args
 
 
 def report(directory: Path, settings: dict[str, str], callback_url: str) -> None:
-    print(f"wrote key material for {N} authorities (threshold {K}) to {directory}")
+    public = json.loads((directory / "public.json").read_text("ascii"))
+    print(
+        f"wrote key material for {public['n']} authorities (threshold {public['k']}) to {directory}"
+    )
     if uses_fake_oauth(settings):
         print("sign-in: SIMULATED provider that accepts anyone as anyone (development only)")
     else:

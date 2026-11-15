@@ -69,7 +69,7 @@ python deploy/compose/setup.py --github-client-id <Client ID> --github-client-se
 
 ## 用 kind 在本機跑 Kubernetes
 
-和 compose 相同的整套服務跑在本機的 kind 叢集上：3 個金鑰機構、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik），連線以 NetworkPolicy 限制，每個容器都有 probe 與 resource requests / limits。
+和 compose 相同的整套服務跑在本機的 kind 叢集上：金鑰機構（預設 3 個、門檻 2，可以改，見「機構數與門檻」）、物件儲存、檔案 API、身分驗證服務、前端與入口（Gateway API + Traefik），連線以 NetworkPolicy 限制，每個容器都有 probe 與 resource requests / limits。
 
 需要 Docker（要在執行中）、[kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)、kubectl、[helm](https://helm.sh/docs/intro/install/)，以及已安裝本專案的 Python 環境。從零開始到跑完 smoke test 是三個指令；第一次 `up` 要建叢集、build image、裝 chart，在 CI 上大約三分半鐘：
 
@@ -85,7 +85,13 @@ python deploy/k8s/cluster.py up
 python deploy/smoke_test.py kind
 ```
 
-刪掉一個機構的 Pod、不讓它補回來，smoke test 仍然會通過（門檻是 2）；跑完再把它放回來：
+刪掉 n − t 個機構的 Pod、不讓它們補回來，smoke test 仍然會通過；再多刪一個，解密時取不到金鑰；放回來後又會通過，其他 Pod 都沒有重啟。把這整套做一次：
+
+```bash
+python deploy/k8s/check_threshold.py
+```
+
+要自己動手，就把某個機構的 StatefulSet 縮到 0，跑完再放回 1：
 
 ```bash
 kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 --replicas=0
@@ -95,13 +101,45 @@ kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 
 kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 --replicas=1
 ```
 
-CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`。以下是每一部分的細節。
+只刪 Pod 不夠：StatefulSet 幾秒內就會補一個回來。
+
+CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`，用 3 個機構（門檻 2）和 5 個機構（門檻 3）各跑一次。以下是每一部分的細節。
 
 ### 金鑰材料與叢集
 
-`setup.py` 產生金鑰材料：
+`setup.py` 產生金鑰材料，和 compose 的 `setup.py` 相同，放在 `deploy/k8s/secrets/`（已列在 `.gitignore`），另外多一個 `settings.json`。要用真的 GitHub 登入時，參數也和 compose 相同。
 
-產生的東西和 compose 的 `setup.py` 相同，放在 `deploy/k8s/secrets/`（已列在 `.gitignore`），另外多一個 `settings.json`。要用真的 GitHub 登入時，參數也和 compose 相同。
+### 機構數與門檻
+
+預設是 3 個機構、門檻 2，和 compose 相同。`setup.py` 可以指定別的機構數 n 與門檻 t，t 至少是 2（不能讓單一機構自己發出金鑰），也不能超過 n：
+
+```bash
+python deploy/k8s/setup.py --n 5 --t 3
+```
+
+`up` 依金鑰材料裡的 share 數部署機構，不用改任何 manifest：kustomize 沒有迴圈，所以 `up` 每次都從 `deploy/k8s/authority-instance.yaml.in` 為每個機構產生一份 kustomization，連同把它們加進 `deploy/k8s/base/` 的那一份，寫進 `deploy/k8s/generated/`（已列在 `.gitignore`，不要手改）。身分驗證服務要簽幾個機構的標籤（`AUTHORITY_COUNT`）也從這裡來。
+
+換 n 或 t 要重新產生金鑰材料，舊的不能沿用；新的每個 share 都和叢集裡的不同，`up` 會停下來，所以要先刪掉叢集：
+
+```bash
+python deploy/k8s/cluster.py down
+```
+
+```bash
+rm -r deploy/k8s/secrets
+```
+
+```bash
+python deploy/k8s/setup.py --n 5 --t 3
+```
+
+```bash
+python deploy/k8s/cluster.py up
+```
+
+compose 固定是 3 個機構、門檻 2。
+
+### 建立叢集
 
 建立叢集（一個 control plane、兩個 worker），build 四個 image 並載入叢集，再建立 namespace `tbibe-vault`，以及金鑰材料的 Secret 與 ConfigMap：
 

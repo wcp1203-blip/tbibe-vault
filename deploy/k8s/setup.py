@@ -3,6 +3,12 @@
     python deploy/k8s/setup.py
     python deploy/k8s/setup.py --github-client-id ID \
         --github-client-secret-file PATH
+    python deploy/k8s/setup.py --n 5 --t 3
+
+`--n` is the number of key authorities and `--t` the threshold, how many of
+them a user needs to get a key from (default 3 and 2, as in compose); `t` is
+at least 2, so no single authority can issue a key. `cluster.py up` deploys
+as many authorities as the key material has shares.
 
 Writes the key material (see `deploy/keymaterial.py`) and `settings.json`
 into `deploy/k8s/secrets/`, which is git-ignored. Nothing is sent to the
@@ -32,10 +38,10 @@ CALLBACK_URL = "https://localhost:8443/auth/callback"
 
 
 def main() -> None:
-    args = keymaterial.parse_args(__doc__.splitlines()[0], CALLBACK_URL)
+    args = keymaterial.parse_args(__doc__.splitlines()[0], CALLBACK_URL, authorities=True)
     try:
         settings = keymaterial.generate(
-            SECRETS, args.github_client_id, args.github_client_secret_file
+            SECRETS, args.github_client_id, args.github_client_secret_file, n=args.n, t=args.t
         )
     except FileExistsError as exc:
         sys.exit(str(exc))

@@ -8,10 +8,14 @@
 loads them into its nodes, creates the Secrets and ConfigMaps holding key
 material from `deploy/k8s/secrets/`, installs the Gateway API CRDs, Traefik
 (the Gateway implementation) and the object storage with Helm, applies
-`deploy/k8s/base/` and waits for the workloads to be ready.
+`deploy/k8s/base/` with one key authority per share and waits for the
+workloads to be ready. The authorities come from `deploy/k8s/generated/`,
+which `up` rewrites each time from the key material (see `write_manifests`).
 Running it again rebuilds and reloads the images, restarts our workloads
 onto them, and leaves existing Secrets alone; one whose content differs
-from the local files stops it instead of being overwritten.
+from the local files stops it instead of being overwritten. Key material
+for a different number of authorities differs in every share, so changing
+the number means `down` first.
 
 `down` deletes the cluster. The key material stays in `deploy/k8s/secrets/`,
 so the next `up` recreates the same keys.
@@ -27,7 +31,9 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import shutil
+import string
 import subprocess
 import sys
 from pathlib import Path
@@ -80,6 +86,12 @@ IMAGES = [
 # alone when it uses a GitHub OAuth App.
 BASE = "deploy/k8s/base"
 FAKE_OAUTH_OVERLAY = "deploy/k8s/overlays/fake-oauth"
+# The key authorities: one copy of the template per share, written with the
+# kustomization that adds them to BASE or the overlay. Git-ignored.
+GENERATED = HERE / "generated"
+AUTHORITY_TEMPLATE = HERE / "authority-instance.yaml.in"
+AUTHORITY_BASE = HERE / "base" / "authority"
+GENERATED_HEADER = "# Written by deploy/k8s/cluster.py"
 FAKE_OAUTH_SCRIPT = "deploy/compose/fake_github.py"
 
 
@@ -159,6 +171,77 @@ def key_material_objects(directory: Path) -> list[dict]:
             },
         ),
     ]
+
+
+_KUSTOMIZATION = """\
+{header} from the key material and
+# rewritten by every `up`: do not edit. {n} key authorities.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: {namespace}
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: tbibe-vault
+    includeTemplates: true
+resources:
+{resources}
+# The identity service issues a tag for each authority.
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: auth
+      spec:
+        template:
+          spec:
+            containers:
+              - name: auth
+                env:
+                  - name: AUTHORITY_COUNT
+                    value: "{n}"
+"""
+
+
+def _relative(target: Path, start: Path) -> str:
+    return Path(os.path.relpath(target, start)).as_posix()
+
+
+def write_manifests(out: Path, n: int, fake_oauth: bool) -> Path:
+    """Write into `out` a kustomization that deploys BASE (or, with
+    `fake_oauth`, the overlay that adds the simulated provider) and `n` key
+    authorities, authority-1 to authority-<n>; return `out`.
+
+    kustomize has no loops, so each authority is a copy of
+    `authority-instance.yaml.in` with its number filled in. `out` is
+    replaced, so it must be missing, empty or written by this function."""
+    if out.exists():
+        top = out / "kustomization.yaml"
+        if any(out.iterdir()) and not (
+            top.exists() and top.read_text("utf-8").startswith(GENERATED_HEADER)
+        ):
+            raise FileExistsError(f"{out} was not written by cluster.py; not replacing it")
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+
+    template = string.Template(AUTHORITY_TEMPLATE.read_text("utf-8"))
+    for i in range(1, n + 1):
+        directory = out / f"authority-{i}"
+        directory.mkdir()
+        text = template.substitute(i=i, template=_relative(AUTHORITY_BASE, directory))
+        (directory / "kustomization.yaml").write_bytes(text.encode("utf-8"))
+
+    stack = ROOT / (FAKE_OAUTH_OVERLAY if fake_oauth else BASE)
+    resources = [_relative(stack, out)] + [f"authority-{i}" for i in range(1, n + 1)]
+    text = _KUSTOMIZATION.format(
+        header=GENERATED_HEADER,
+        n=n,
+        namespace=NAMESPACE,
+        resources="\n".join(f"  - {r}" for r in resources),
+    )
+    # Bytes, not text: Windows would write \r\n.
+    (out / "kustomization.yaml").write_bytes(text.encode("utf-8"))
+    return out
 
 
 def _run(*command: str, input: bytes | None = None, check: bool = True, quiet: bool = False):
@@ -255,6 +338,8 @@ def up() -> None:
     objects = key_material_objects(SECRETS)
     settings = json.loads((SECRETS / "settings.json").read_text("ascii"))
     fake_oauth = keymaterial.uses_fake_oauth(settings)
+    n = json.loads((SECRETS / "public.json").read_text("ascii"))["n"]
+    manifests = write_manifests(GENERATED, n, fake_oauth)
 
     existed = _cluster_exists()
     if existed:
@@ -274,7 +359,7 @@ def up() -> None:
     _install_storage()
     if fake_oauth:
         _apply_fake_oauth_script()
-    _kubectl("apply", "-k", FAKE_OAUTH_OVERLAY if fake_oauth else BASE)
+    _kubectl("apply", "-k", str(manifests))
     if existed:
         # The images were reloaded under the same tags; running Pods keep
         # the old ones until they are replaced. Only ours: the storage runs

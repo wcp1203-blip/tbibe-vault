@@ -95,10 +95,16 @@ def main() -> None:
 
     print(f"== all {n} authorities back")
     _smoke()
-    # The scaled authorities' Pods are new; every other Pod is the same one,
-    # and none of them was restarted along the way.
+    # The scaled authorities' Pods are new, with their restart counts back at
+    # zero, so they are left out; every other Pod is the same one, and none of
+    # them was restarted along the way.
+    replaced = {f"authority-{i}-0" for i in down}
     after = _restarts()
-    restarted = {p: after[p] - r for p, r in before.items() if p in after and after[p] != r}
+    restarted = {
+        p: after[p] - r
+        for p, r in before.items()
+        if p not in replaced and p in after and after[p] != r
+    }
     assert not restarted, f"restarted while authorities were away: {restarted}"
     print("threshold check passed")
 

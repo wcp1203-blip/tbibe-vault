@@ -106,3 +106,88 @@ def test_too_few_endpoints_is_reported_before_any_request(deployment):
     gamma, td = tb.ica_cert(ALICE, list(servers), ik)
     with pytest.raises(keys.KeyRetrievalError, match="threshold"):
         keys.obtain_key(public, {1: servers[1].url}, gamma, td)
+
+
+@pytest.fixture
+def silent_url():
+    """An address that accepts the connection and then never answers, like
+    an authority whose process hangs or whose replies are lost."""
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(16)  # never accepted: the client connects, then waits
+    yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    listener.close()
+
+
+def test_a_silent_authority_does_not_hold_up_the_key(deployment, silent_url):
+    import time
+
+    public, ik, _, servers = deployment
+    envelope = hybrid.encrypt_bytes(public.pk, ALICE, b"no waiting")
+    gamma, td = tb.ica_cert(ALICE, list(servers), ik)
+    endpoints = {**_endpoints(servers), 4: silent_url}
+
+    started = time.monotonic()
+    sk_alice = keys.obtain_key(public, endpoints, gamma, td, timeout=10)
+    assert time.monotonic() - started < 5, "waited for the silent authority"
+    assert hybrid.decrypt_bytes(sk_alice, envelope) == b"no waiting"
+
+
+def test_a_wrong_share_is_passed_over_for_the_next_one(deployment, silent_url):
+    public, ik, vk, servers = deployment
+    envelope = hybrid.encrypt_bytes(public.pk, ALICE, b"next one")
+    gamma, td = tb.ica_cert(ALICE, list(servers), ik)
+
+    rogue = RunningServer(create_app(Settings(index=1, sk_share=123456789, vk_ica=vk)))
+    try:
+        # Authority 1 answers wrongly and 2 never answers: 3 and 4 make K = 2.
+        endpoints = {**_endpoints(servers), 1: rogue.url, 2: silent_url}
+        sk_alice = keys.obtain_key(public, endpoints, gamma, td, timeout=10)
+        assert hybrid.decrypt_bytes(sk_alice, envelope) == b"next one"
+    finally:
+        rogue.stop()
+
+
+def test_below_the_threshold_it_waits_for_every_authority_then_refuses(
+    deployment, silent_url
+):
+    import time
+
+    public, ik, _, servers = deployment
+    gamma, td = tb.ica_cert(ALICE, list(servers), ik)
+    for i in (2, 3):
+        servers[i].stop()
+    endpoints = {**_endpoints(servers), 4: silent_url}  # 1 valid share, K = 2
+
+    started = time.monotonic()
+    with pytest.raises(keys.KeyRetrievalError, match="fewer than 2 of 4"):
+        keys.obtain_key(public, endpoints, gamma, td, timeout=1)
+    assert time.monotonic() - started >= 1, "gave up before the silent authority timed out"
+
+
+def test_only_k_shares_are_verified(deployment, monkeypatch):
+    public, ik, _, servers = deployment
+    gamma, td = tb.ica_cert(ALICE, list(servers), ik)
+    calls = []
+    real = tb.accept_share
+    monkeypatch.setattr(tb, "accept_share", lambda *a: calls.append(a[5].index) or real(*a))
+
+    keys.obtain_key(public, _endpoints(servers), gamma, td)
+    assert len(calls) == K
+
+
+def test_the_binding_check_runs_once_per_authority(deployment, monkeypatch):
+    public, ik, _, servers = deployment
+    checked = []
+    real = tb.dual_commitment_check
+    monkeypatch.setattr(
+        tb, "dual_commitment_check", lambda pk, v, w: checked.append(v) or real(pk, v, w)
+    )
+
+    for _ in range(4):
+        gamma, td = tb.ica_cert(ALICE, list(servers), ik)
+        keys.obtain_key(public, _endpoints(servers), gamma, td)
+    assert K <= len(checked) <= N
+    assert len({pr.serialize_G2(v) for v in checked}) == len(checked)

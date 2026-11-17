@@ -2,16 +2,19 @@
 combine them into sk_ID locally (ADR-001, decision 1).
 
 The private key is only ever assembled here. Every authority named in the
-tags is asked in parallel; an authority that is down, slow, or answers with
-something that fails verification is simply left out, and retrieval succeeds
-as long as k valid shares remain.
+tags is asked in parallel, and each share is verified as it arrives; as soon
+as k have passed, sk_ID is assembled from those k and the rest are not waited
+for. An authority that is down, slow, or answers with something that fails
+verification is simply left out, and retrieval succeeds as long as k valid
+shares arrive.
 """
 
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+import queue
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -32,6 +35,12 @@ class PublicInfo:
     wk: dict[int, scheme.G1Point]
     n: int
     k: int
+    # The dual-commitment check depends only on (v_i, w_i), so its result is
+    # kept for as long as these parameters are: once per authority per
+    # process, not once per key request.
+    binding: scheme.DualCommitmentCache = field(
+        default_factory=scheme.DualCommitmentCache, compare=False, repr=False
+    )
 
 
 def _g1(hex_text: str) -> scheme.G1Point:
@@ -88,27 +97,49 @@ def obtain_key(
     verify: bool | str = True,
     binding_cache: scheme.DualCommitmentCache | None = None,
 ) -> scheme.G1Point:
-    """Fetch shares from every authority that has both a tag and an endpoint,
-    and reconstruct sk_ID. Raises `KeyRetrievalError` below the threshold.
-    `verify` is passed to httpx: a CA bundle path for a private CA."""
+    """Ask every authority that has both a tag and an endpoint for its share,
+    and reconstruct sk_ID from the first k that pass verification. Raises
+    `KeyRetrievalError` once every authority has answered or timed out with
+    fewer than k valid shares. `verify` is passed to httpx: a CA bundle path
+    for a private CA. `binding_cache` defaults to the one kept on `public`.
+
+    Each request runs on its own daemon thread with its own HTTP client, so
+    returning early leaves the slow ones to finish or time out on their own
+    without holding up the caller, or the process at exit."""
     targets = sorted(set(gamma) & set(endpoints))
     if len(targets) < public.k:
         raise KeyRetrievalError(
             f"only {len(targets)} authorities to ask, the threshold is {public.k}"
         )
+    cache = binding_cache if binding_cache is not None else public.binding
 
-    with (
-        httpx.Client(timeout=timeout, verify=verify) as http,
-        ThreadPoolExecutor(len(targets)) as pool,
-    ):
-        futures = [pool.submit(_request_share, http, endpoints[i], i, gamma[i]) for i in targets]
-        responses = [r for r in (f.result() for f in futures) if r is not None]
+    replies: queue.Queue[scheme.ShareResponse | None] = queue.Queue()
 
-    sk_ID = scheme.obtain_key(
-        public.pk, public.vk, public.wk, gamma, responses, td, public.k, binding_cache
-    )
-    if sk_ID is None:
+    def ask(i: int) -> None:
+        share = None
+        try:
+            with httpx.Client(timeout=timeout, verify=verify) as http:
+                share = _request_share(http, endpoints[i], i, gamma[i])
+        finally:
+            replies.put(share)
+
+    for i in targets:
+        threading.Thread(target=ask, args=(i,), daemon=True, name=f"share-{i}").start()
+
+    accepted: list[scheme.ShareResponse] = []
+    seen: set[int] = set()
+    for _ in targets:
+        if len(accepted) == public.k:
+            break
+        reply = replies.get()
+        if reply is None or reply.index in seen:
+            continue
+        if scheme.accept_share(public.pk, public.vk, public.wk, gamma, td, reply, cache):
+            seen.add(reply.index)
+            accepted.append(reply)
+
+    if len(accepted) < public.k:
         raise KeyRetrievalError(
             f"fewer than {public.k} of {len(targets)} authorities returned a valid share"
         )
-    return sk_ID
+    return scheme.reconstruct(public.wk, accepted, td)

@@ -248,23 +248,47 @@ def obtain_key(
     accepted: list[ShareResponse] = []
     seen: set[int] = set()
     for r in responses:
-        i = r.index
-        if i in seen or i not in vk or i not in wk or i not in gamma or i not in td:
+        if r.index in seen:
             continue
-        if not share_verify(pk, gamma[i].u_i, r.mu_i, vk[i]):
+        if not accept_share(pk, vk, wk, gamma, td, r, binding_cache):
             continue
-        if binding_cache is not None:
-            binding_ok = binding_cache.check(pk, i, vk[i], wk[i])
-        else:
-            binding_ok = dual_commitment_check(pk, vk[i], wk[i])
-        if not binding_ok:
-            continue
-        seen.add(i)
+        seen.add(r.index)
         accepted.append(r)
 
     if len(accepted) < k:
         return None
+    return reconstruct(wk, accepted, td)
 
+
+def accept_share(
+    pk: PublicParams,
+    vk: dict[int, G2Point],
+    wk: dict[int, G1Point],
+    gamma: dict[int, CertTag],
+    td: dict[int, int],
+    r: ShareResponse,
+    binding_cache: DualCommitmentCache | None = None,
+) -> bool:
+    """Whether one reply is a share `obtain_key` would use: for a known
+    server index the user holds a tag and trapdoor for, passing
+    `share_verify` and the dual-commitment binding check. Does not look at
+    repeats; that is the caller's to track."""
+    i = r.index
+    if i not in vk or i not in wk or i not in gamma or i not in td:
+        return False
+    if not share_verify(pk, gamma[i].u_i, r.mu_i, vk[i]):
+        return False
+    if binding_cache is not None:
+        return binding_cache.check(pk, i, vk[i], wk[i])
+    return dual_commitment_check(pk, vk[i], wk[i])
+
+
+def reconstruct(
+    wk: dict[int, G1Point], accepted: Sequence[ShareResponse], td: dict[int, int]
+) -> G1Point:
+    """sk_ID from shares that already passed `accept_share`, one per server
+    index, at least k of them: Lagrange-combine the mu_i and strip the
+    trapdoor blinding through W_KGC."""
     indices = [r.index for r in accepted]
     lambdas = pr.lagrange_coefficients(indices)
 

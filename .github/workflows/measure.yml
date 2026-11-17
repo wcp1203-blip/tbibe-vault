@@ -1,0 +1,70 @@
+name: measure
+
+# Authority Pod rebuild time and key-retrieval latency for several (n, t), on
+# a kind cluster built the way the README does (deploy/k8s/measure.py). Not
+# part of every PR: it takes a while and measures, rather than checks. Run by
+# hand, or when the measurement itself changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - deploy/k8s/measure.py
+      - .github/workflows/measure.yml
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: measure (n=${{ matrix.n }}, t=${{ matrix.t }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: 3, t: 2}
+          - {n: 5, t: 3}
+          - {n: 7, t: 4}
+    env:
+      KIND_VERSION: v0.29.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+      - run: python deploy/k8s/setup.py --n ${{ matrix.n }} --t ${{ matrix.t }}
+      - run: python deploy/k8s/cluster.py up
+      - run: python deploy/smoke_test.py kind
+      - run: python deploy/k8s/measure.py run --out measure-n${{ matrix.n }}-t${{ matrix.t }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: measure-n${{ matrix.n }}-t${{ matrix.t }}
+          path: measure-n${{ matrix.n }}-t${{ matrix.t }}.json
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl --context kind-tbibe-vault get all -A
+          kubectl --context kind-tbibe-vault get events -A --sort-by=.lastTimestamp
+
+  # The tables for the devlog, from every (n, t) that finished.
+  summarize:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: measure-*
+          merge-multiple: true
+      - name: Tables
+        run: python deploy/k8s/measure.py summarize measure-*.json | tee -a "$GITHUB_STEP_SUMMARY"

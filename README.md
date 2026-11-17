@@ -287,6 +287,21 @@ tbibe-vault logout
 
 `login` 會開瀏覽器走 GitHub 登入，session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
 
+## 量測
+
+`deploy/k8s/measure.py` 在 kind 叢集上量機構 Pod 的重建時間和取金鑰的延遲，GitHub 上的 measure workflow 會對 (n, t) = (3, 2)、(5, 3)、(7, 4) 各跑一次。下面的數字是在 GitHub Actions 的 2 CPU runner 上量的，叢集和客戶端在同一台機器上，詳細的量法和完整的表格在[開發日誌 2026-11-18](docs/devlog/2026-11-18.md)。
+
+- **刪掉一個機構的 Pod 到它恢復，約 6 秒。** 三組的中位數在 5.6 到 5.9 秒之間，最大 7.9 秒，和 n 無關。新 Pod 變成 Ready 後，約 0.04 秒內就能經由 Gateway 回應 `/extract`。
+- **取一次金鑰（`obtain_key`）的中位數：** (3, 2) 是 1.04 秒，(5, 3) 是 2.80 秒，(7, 4) 是 4.12 秒。時間大多花在客戶端逐一驗證每個碎片的配對運算，所以隨 n 線性增加。完整接收一個 64 KiB 的檔案再多約 0.2 到 0.4 秒。
+- **有一個機構不回應時，每次取金鑰都要等到客戶端逾時。** 逾時設 10 秒時，(3, 2) 要 10.69 秒，(7, 4) 要 13.33 秒，因為客戶端目前會等所有機構都回來。如果機構是直接拒絕（例如縮到 0、Gateway 馬上回錯誤），反而比全部都在時快一點，因為少驗一個碎片。
+
+要自己量：
+
+```bash
+python deploy/k8s/measure.py run --out measure.json
+python deploy/k8s/measure.py summarize measure.json
+```
+
 ## 文件
 
 - [開發時程與版本控制規劃](tbibe-vault-plan.md)

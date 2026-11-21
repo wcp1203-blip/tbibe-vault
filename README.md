@@ -23,6 +23,7 @@ pytest
 | `services/api/` | 檔案 API（FastAPI）：上傳、列出、下載密文封裝，不接觸任何金鑰；每個請求都要帶 session token，只有收件者能列出與下載 |
 | `services/auth/` | 身分驗證服務（FastAPI）：GitHub OAuth 登入，並擔任 ICA 替登入者自己的 email 簽發盲化標籤 |
 | `services/session.py` | session token 的簽發與驗證（Ed25519），身分驗證服務簽、檔案 API 驗 |
+| `services/metrics.py` | 三個服務共用的 Prometheus 指標：請求數與延遲，在 9100 埠另外提供 `/metrics` |
 | `services/dealer.py` | 一次性產生各機構的 share 與公開參數 |
 | `frontend/` | 網頁前端（靜態檔案）：登入、列出寄給自己的檔案、下載密文；不做加解密 |
 | `client/` | 客戶端與命令列工具 `tbibe-vault`：登入、加密上傳、取碎片並在本機組合私鑰、下載解密 |
@@ -248,6 +249,19 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 ```
 
 瀏覽器開 `/login` 完成 GitHub 登入後會拿到 session token；帶著它 `POST /cert`，取得登入者自己 email 的盲化標籤 (u_i, σ_i) 與 td_i。命令列工具用 `/login?cli_port=N`，token 會轉交到 `http://127.0.0.1:N/callback`。
+
+## 指標
+
+金鑰機構、檔案 API、身分驗證服務都在自己的 9100 埠提供 Prometheus 格式的 `/metrics`（`services/metrics.py`），和服務本身的 8000 埠分開。Gateway 和 compose 的 Nginx 只會轉送到 8000，所以從外面打 `https://localhost:8443/.../metrics` 只會拿到 404。叢集裡誰能連 9100 由預設全擋的 NetworkPolicy 決定：目前沒有任何 Pod 可以，等 #49 部署 Prometheus 時再只開放給它。
+
+| 指標 | 標籤 | 服務 |
+| --- | --- | --- |
+| `http_requests_total`、`http_request_duration_seconds` | `route`、`method`、`status` | 三個都有 |
+| `authority_extract_total` | `outcome`：`issued`、`not_hex`、`bad_signature`、`bad_encoding`、`invalid_tag` | 金鑰機構 |
+| `api_upload_bytes_total`、`api_download_bytes_total` | 無 | 檔案 API |
+| `api_storage_errors_total` | `operation`：`put`、`get`、`list`、`check` | 檔案 API |
+
+`route` 是路由的樣板（例如 `/files/{file_id}`），不是請求實際送來的路徑，對不到任何路由的請求一律記成 `unmatched`。所以標籤裡不會出現 email 或檔案 id，指標不會變成另一份「誰在什麼時候取了金鑰」的紀錄。另外還有 `process_*`（CPU、記憶體、開啟的檔案數）。
 
 ## 網頁前端
 

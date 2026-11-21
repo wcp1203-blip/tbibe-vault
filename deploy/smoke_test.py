@@ -155,8 +155,20 @@ def run(base: str, secrets_dir: Path) -> None:
         assert no_token.status_code == 401, f"expected 401, got {no_token.status_code}"
         oversized = http.post("/authority/1/extract", content=bytes(64 * 1024))
         assert oversized.status_code == 413, f"expected 413, got {oversized.status_code}"
+        _check_no_metrics(http, public.n)
 
     print("smoke test passed")
+
+
+def _check_no_metrics(http: httpx.Client, n: int) -> None:
+    """No service's /metrics is reachable through the entry point (#48)."""
+    paths = ["/metrics", "/auth/metrics", "/api/metrics"]
+    paths += [f"/authority/{i}/metrics" for i in range(1, n + 1)]
+    for path in paths:
+        response = http.get(path)
+        assert response.status_code in (403, 404), f"{path} answered {response.status_code}"
+        assert "http_requests_total" not in response.text, f"{path} served metrics"
+    print(f"no /metrics from outside ({len(paths)} paths: 403 or 404)")
 
 
 def main() -> None:

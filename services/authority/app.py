@@ -7,6 +7,11 @@
 
 The service never sees an identity: it only checks that the ICA signed the
 blinded tag. Group elements travel as hex of their compressed encoding.
+
+Metrics (services/metrics.py) are served on their own port. Besides the
+request counts, `authority_extract_total` counts /extract by outcome: issued,
+or why it was refused. It has no other label, so it never says whose tag it
+was.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from services.metrics import Metrics
 from tbibe import primitives as pr
 from tbibe import scheme
 
@@ -42,6 +48,10 @@ class Settings:
         return cls(index=int(os.environ["AUTHORITY_INDEX"]), sk_share=sk_share, vk_ica=vk_ica)
 
 
+# Every value authority_extract_total's `outcome` label can take.
+_OUTCOMES = ("issued", "not_hex", "bad_signature", "bad_encoding", "invalid_tag")
+
+
 class ExtractRequest(BaseModel):
     u: str = Field(description="hex of the compressed G1 tag u_i")
     sigma: str = Field(description="hex of the ICA's Ed25519 signature over u_i")
@@ -58,8 +68,18 @@ class PublicKeys(BaseModel):
     w: str
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, metrics: Metrics | None = None) -> FastAPI:
     app = FastAPI(title=f"TB-IBE key authority {settings.index}")
+    metrics = metrics or Metrics()
+    metrics.instrument(app)
+    extracts = metrics.counter("authority_extract", "/extract requests by outcome", ("outcome",))
+    for outcome in _OUTCOMES:
+        extracts.labels(outcome)  # present at 0 before the first request
+
+    def refuse(outcome: str, status: int, detail: str) -> HTTPException:
+        extracts.labels(outcome).inc()
+        return HTTPException(status_code=status, detail=detail)
+
     v_i = pr.serialize_G2(pr.scalar_mult_G2(pr.G2, settings.sk_share)).hex()
     w_i = pr.serialize_G1(pr.scalar_mult_G1(pr.G1, settings.sk_share)).hex()
 
@@ -77,24 +97,25 @@ def create_app(settings: Settings) -> FastAPI:
             u_bytes = bytes.fromhex(request.u)
             sigma = bytes.fromhex(request.sigma)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail="u and sigma must be hex") from exc
+            raise refuse("not_hex", 400, "u and sigma must be hex") from exc
 
         # Signature first, over the bytes as received: nothing unsigned is
         # ever decoded into a group element or multiplied by SK_i.
         if not pr.ed25519_verify(settings.vk_ica, u_bytes, sigma):
-            raise HTTPException(status_code=403, detail="tag is not signed by the ICA")
+            raise refuse("bad_signature", 403, "tag is not signed by the ICA")
 
         try:
             u_i = pr.deserialize_G1(u_bytes)
         except Exception as exc:  # py_ecc raises several types on bad encodings
-            raise HTTPException(status_code=400, detail="u is not a valid G1 encoding") from exc
+            raise refuse("bad_encoding", 400, "u is not a valid G1 encoding") from exc
         if pr.eq_G1(u_i, pr.Z1) or not pr.in_subgroup_G1(u_i):
-            raise HTTPException(status_code=400, detail="u is not a valid tag")
+            raise refuse("invalid_tag", 400, "u is not a valid tag")
 
         tag = scheme.CertTag(u_i=u_i, sigma_i=sigma)
         share = scheme.issue_share(settings.sk_share, settings.index, tag, settings.vk_ica)
         if share is None:
-            raise HTTPException(status_code=403, detail="tag is not signed by the ICA")
+            raise refuse("bad_signature", 403, "tag is not signed by the ICA")
+        extracts.labels("issued").inc()
         return ExtractResponse(index=share.index, mu=pr.serialize_G1(share.mu_i).hex())
 
     return app
@@ -102,4 +123,7 @@ def create_app(settings: Settings) -> FastAPI:
 
 def app_from_env() -> FastAPI:
     """Factory for `uvicorn services.authority.app:app_from_env --factory`."""
-    return create_app(Settings.from_env())
+    metrics = Metrics()
+    app = create_app(Settings.from_env(), metrics)
+    metrics.serve()
+    return app

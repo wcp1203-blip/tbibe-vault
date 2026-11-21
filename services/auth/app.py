@@ -17,6 +17,9 @@ field can name another one.
 
 The service keeps no state. The OAuth `state` lives in a short-lived cookie,
 and a session is the signed token itself.
+
+Request counts and latency (services/metrics.py) are served on their own
+port, labelled by route template only.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from services import session
+from services.metrics import Metrics
 from tbibe import primitives as pr
 from tbibe import scheme
 
@@ -106,8 +110,9 @@ class CertResponse(BaseModel):
     tags: dict[int, Tag]
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, metrics: Metrics | None = None) -> FastAPI:
     app = FastAPI(title="TB-IBE Vault identity service")
+    (metrics or Metrics()).instrument(app)
     redirect_uri = f"{settings.public_url}/callback"
     session_public_key = settings.session_key.public_key()
 
@@ -212,4 +217,7 @@ def create_app(settings: Settings) -> FastAPI:
 
 def app_from_env() -> FastAPI:
     """Factory for `uvicorn services.auth.app:app_from_env --factory`."""
-    return create_app(Settings.from_env())
+    metrics = Metrics()
+    app = create_app(Settings.from_env(), metrics)
+    metrics.serve()
+    return app

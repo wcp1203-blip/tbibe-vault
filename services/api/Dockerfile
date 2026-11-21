@@ -18,7 +18,7 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 COPY --from=build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER 10001
-EXPOSE 8000
+EXPOSE 8000 9100
 # /readyz, not /healthz: compose starts the proxy only once the API can
 # reach the storage, and the first check creates the bucket.
 HEALTHCHECK --interval=5s --timeout=3s --start-period=20s --retries=5 \

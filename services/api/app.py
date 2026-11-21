@@ -19,6 +19,10 @@ This service handles ciphertext and metadata only (ADR-001, decision 1): it
 never sees a key share, a private key, or a plaintext. The recipient travels
 in a header rather than the URL so it stays out of access logs, and only its
 hash is used in storage keys.
+
+Metrics (services/metrics.py) are served on their own port: besides the
+request counts, the envelope bytes uploaded and downloaded, and object
+storage errors by operation. None of them is labelled by caller or file.
 """
 
 from __future__ import annotations
@@ -37,9 +41,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from services import session
+from services.metrics import Metrics
 from tbibe import hybrid
 
-from .storage import S3Storage, Storage
+from .storage import ObjectInfo, S3Storage, Storage
 
 log = logging.getLogger(__name__)
 
@@ -97,9 +102,44 @@ async def _read_limited(request: Request, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def create_app(settings: Settings) -> FastAPI:
+class _CountingStorage:
+    """Counts every exception the object storage raises, then re-raises it."""
+
+    def __init__(self, storage: Storage, metrics: Metrics) -> None:
+        self._storage = storage
+        self._errors = metrics.counter(
+            "api_storage_errors", "Object storage calls that failed", ("operation",)
+        )
+        for operation in ("put", "get", "list", "check"):
+            self._errors.labels(operation)
+
+    def _call(self, operation: str, *args: str | bytes):
+        try:
+            return getattr(self._storage, operation)(*args)
+        except Exception:
+            self._errors.labels(operation).inc()
+            raise
+
+    def put(self, key: str, data: bytes) -> None:
+        self._call("put", key, data)
+
+    def get(self, key: str) -> bytes | None:
+        return self._call("get", key)
+
+    def list(self, prefix: str) -> list[ObjectInfo]:
+        return self._call("list", prefix)
+
+    def check(self) -> None:
+        self._call("check")
+
+
+def create_app(settings: Settings, metrics: Metrics | None = None) -> FastAPI:
     app = FastAPI(title="TB-IBE Vault file API")
-    storage = settings.storage
+    metrics = metrics or Metrics()
+    metrics.instrument(app)
+    storage = _CountingStorage(settings.storage, metrics)
+    uploaded = metrics.counter("api_upload_bytes", "Envelope bytes stored")
+    downloaded = metrics.counter("api_download_bytes", "Envelope bytes served")
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -148,6 +188,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=400, detail="body is not a TBV1 envelope")
         file_id = prefix + secrets.token_hex(16)
         storage.put(_key(file_id), envelope)
+        uploaded.inc(len(envelope))
         info = next(o for o in storage.list(_key(file_id)) if o.key == _key(file_id))
         return FileInfo(id=file_id, size=info.size, uploaded_at=info.last_modified)
 
@@ -167,6 +208,7 @@ def create_app(settings: Settings) -> FastAPI:
         envelope = storage.get(_key(file_id)) if mine else None
         if envelope is None:
             raise HTTPException(status_code=404, detail="no such file")
+        downloaded.inc(len(envelope))
         return Response(content=envelope, media_type="application/octet-stream")
 
     return app
@@ -174,4 +216,7 @@ def create_app(settings: Settings) -> FastAPI:
 
 def app_from_env() -> FastAPI:
     """Factory for `uvicorn services.api.app:app_from_env --factory`."""
-    return create_app(Settings.from_env())
+    metrics = Metrics()
+    app = create_app(Settings.from_env(), metrics)
+    metrics.serve()
+    return app

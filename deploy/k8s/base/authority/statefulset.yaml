@@ -50,6 +50,10 @@ spec:
           ports:
             - name: http
               containerPort: 8000
+            # /metrics, on its own port: no Service or route points here, and
+            # the default-deny NetworkPolicy keeps everyone else out (#48).
+            - name: metrics
+              containerPort: 9100
           env:
             - name: AUTHORITY_INDEX
               value: "0"  # set by each authority-<i>

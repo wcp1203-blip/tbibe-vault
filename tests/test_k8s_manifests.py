@@ -421,3 +421,40 @@ def test_every_workload_is_under_default_deny(fake_oauth):
             assert _selects(policies[name]["spec"]["podSelector"], labels), (
                 f"{workload['metadata']['name']} is not under {name}"
             )
+
+
+_METRICS_PORT = 9100
+
+
+@pytest.mark.parametrize("n", [3, 5])
+def test_metrics_port_is_declared_but_unreachable(n, render):
+    """Each Python service serves /metrics on 9100 (#48). No Service or route
+    points there, and until the monitoring stack is allowed in (#49) no Pod,
+    the Gateway included, may connect to it."""
+    docs = render(n, True)
+    python_services = {"api", "auth", *_authorities(n)}
+    for workload in _workloads(docs):
+        ports = {
+            p["name"]: p["containerPort"]
+            for c in workload["spec"]["template"]["spec"]["containers"]
+            for p in c.get("ports", [])
+        }
+        if workload["metadata"]["name"] in python_services:
+            assert ports.get("metrics") == _METRICS_PORT, workload["metadata"]["name"]
+
+    for service in (d for d in docs if d["kind"] == "Service"):
+        for port in service["spec"]["ports"]:
+            assert port.get("targetPort") not in (_METRICS_PORT, "metrics"), service
+            assert port["port"] != _METRICS_PORT, service
+    for route in (d for d in docs if d["kind"] == "HTTPRoute"):
+        for rule in route["spec"]["rules"]:
+            for ref in rule.get("backendRefs", []):
+                assert ref.get("port") != _METRICS_PORT, route["metadata"]["name"]
+
+    policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
+    pods = _pods(docs)
+    for source, pod in pods.items():
+        for target in python_services:
+            assert not _allowed(policies, pod, pods[target], _METRICS_PORT), (
+                f"{source} may reach {target}:{_METRICS_PORT}"
+            )

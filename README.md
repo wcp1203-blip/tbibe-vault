@@ -251,6 +251,81 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 
 瀏覽器開 `/login` 完成 GitHub 登入後會拿到 session token；帶著它 `POST /cert`，取得登入者自己 email 的盲化標籤 (u_i, σ_i) 與 td_i。命令列工具用 `/login?cli_port=N`，token 會轉交到 `http://127.0.0.1:N/callback`。
 
+## 容錯 demo
+
+在 kind 叢集上一邊讓客戶端不停地下載、解密同一個檔案，一邊把金鑰機構拿掉，看系統是不是照門檻 t 的規則運作：剩 t 個以上時能解密，少於 t 個時取不到金鑰，恢復後又能解密。每一次嘗試的結果都會被檢查，有一次不符合就算失敗。
+
+從零開始，需要 Docker（執行中）、kind、kubectl、helm。以下用 Git Bash：
+
+1. 產生金鑰材料並建好叢集，預設 3 個機構、門檻 2。第一次 `up` 要 build image、裝四個 chart，在 CI 上約 5 分半鐘：
+
+   ```bash
+   python deploy/k8s/setup.py
+   ```
+
+   ```bash
+   python deploy/k8s/cluster.py up
+   ```
+
+   要 5 個機構、門檻 3，第一步改成 `python deploy/k8s/setup.py --n 5 --t 3`。
+
+2. 在另一個終端機連上 Grafana，再用瀏覽器打開 http://localhost:3000。首頁就是 TB-IBE Vault 的儀表板，不用登入，每 5 秒更新一次，顯示最近 15 分鐘：
+
+   ```bash
+   kubectl --context kind-tbibe-vault -n monitoring port-forward svc/grafana 3000:80
+   ```
+
+3. 先看一次計畫（同一個 seed，每次刪的機構都一樣），再開始跑。預設刪 6 次 Pod、每個階段穩定後停 20 秒，大約要 4 到 5 分鐘：
+
+   ```bash
+   python deploy/k8s/chaos.py --seed 7 --plan
+   ```
+
+   ```bash
+   python deploy/k8s/chaos.py --seed 7
+   ```
+
+腳本會先登入兩個使用者、讓一個寄檔給另一個，然後依序跑下面幾個階段。客戶端從頭到尾每隔一下就下載並解密一次：
+
+| 階段 | 做什麼 | 解密應該 | 儀表板上看到 |
+| --- | --- | --- | --- |
+| baseline | 全部都在 | 成功 | 可用 = n，「能否取得金鑰」是綠的 |
+| delete-one | 刪掉一個機構的 Pod，讓 StatefulSet 補回來，重複幾次 | 成功 | 那個機構離線約 6 秒，可用數掉 1 再回來 |
+| exactly-t | 把 n − t 個機構縮到 0 | 成功 | 可用 = t，碰到門檻那條虛線，仍是綠的 |
+| below-t | 再多縮一個 | 失敗（`KeyRetrievalError`） | 可用 < t，轉成紅色的「低於門檻」；Gateway 那格出現 5xx |
+| restored | 全部放回來 | 成功 | 可用回到 n |
+| node | drain 一台 worker，所有東西搬到另一台 | 全部搬好後成功 | 機構一起離線再回來；監控在控制平面上，不受影響 |
+
+最後印出時間軸、每個階段的統計與恢復時間，並確認所有工作負載都回到 Ready、一直在的 Pod 沒有重啟。CI 跑的是短版（`--seed 1 --rounds 2 --hold 8`），n = 3、t = 2 時的結果是：
+
+```
+== per phase
+  phase       expect    attempts   ok  fail judged wrong  p50 s  max s recover s
+  baseline    decrypts         6    6     0      5     0   0.80   1.09       2.5
+  delete-one  decrypts        18   18     0     17     0   0.79   1.24       1.3
+  exactly-t   decrypts         9    9     0      6     0   0.73   0.96       1.8
+  below-t     refused         13    0    13      9     0   0.00   0.00         -
+      refused with: KeyRetrievalError: fewer than 2 of 3 authorities returned a valid share
+  restored    decrypts        23   17     6      6     0   0.79   1.33       6.1
+  node        decrypts        32   13    19      6     0   0.75   1.79      21.4
+== 61 of 98 attempts decrypted (62%)
+== every workload Ready, no Pod that stayed was restarted
+chaos passed (seed 1)
+```
+
+怎麼讀：
+
+- **judged** 是拿來判斷的嘗試，**wrong** 是其中結果不符合預期的次數，要是 0。只有整段都落在一個階段穩定期間的嘗試才算數；動作剛做下去、Pod 還在換的那幾秒，結果會印出來，但不判斷。
+- **fail 不等於錯**：below-t 的 13 次失敗正是預期的；restored 和 node 的失敗，發生在機構或節點還沒回來的過渡期間。
+- **recover s** 是動作之後到第一次成功的時間。node 的 21 秒是整台 worker 上的 Pod 都要搬到另一台；delete-one 只有約 1 秒，因為只少一個機構時，剩下的仍然有 t 個以上。
+- 刪 Pod 那段沒有失敗，是因為客戶端拿到 t 個驗證通過的碎片就組合私鑰，不等被刪掉的那一個（#55）。
+
+跑完之後，可以檢查 Prometheus 有沒有記錄到可用數降到 t 以下再恢復（`START` 要在 chaos 開始前記下）：
+
+```bash
+START=$(date +%s); python deploy/k8s/chaos.py --seed 7; python deploy/k8s/check_monitoring.py --after-chaos "$START"
+```
+
 ## 指標
 
 金鑰機構、檔案 API、身分驗證服務都在自己的 9100 埠提供 Prometheus 格式的 `/metrics`（`services/metrics.py`），和服務本身的 8000 埠分開。Gateway 和 compose 的 Nginx 只會轉送到 8000，所以從外面打 `https://localhost:8443/.../metrics` 只會拿到 404。叢集裡誰能連 9100 由預設全擋的 NetworkPolicy 決定：只有 `monitoring` namespace 裡的 Prometheus 可以（見下一節）。
@@ -284,17 +359,10 @@ kubectl --context kind-tbibe-vault -n monitoring get secret grafana -o jsonpath=
 
 儀表板上有：可用機構數與門檻 t 的對照、能不能取得金鑰、各機構是否在線、`/extract` 依結果的請求率與延遲、Gateway 回給客戶端的結果、Pod 重啟次數，以及各服務的請求率、檔案 API 的傳輸量與物件儲存錯誤。解密在客戶端進行，伺服器看不到成功或失敗；最接近的是 Gateway 對每個機構路由回的狀態碼：至少 t 個回 200，客戶端才組得出金鑰。
 
-邊跑容錯 demo 邊看儀表板，就能看到機構被刪掉、可用數降到 t 以下、再恢復：
-
-```bash
-python deploy/k8s/chaos.py --seed 7
-```
-
-檢查每個抓取目標都是 up、儀表板已載入，以及跑完 chaos 後，Prometheus 確實看到可用數低於 t 再恢復：
+邊跑容錯 demo 邊看儀表板，就能看到機構被刪掉、可用數降到 t 以下、再恢復，步驟見「容錯 demo」。檢查每個抓取目標都是 up、儀表板已載入：
 
 ```bash
 python deploy/k8s/check_monitoring.py
-python deploy/k8s/check_monitoring.py --after-chaos "$START"   # START=$(date +%s)，在 chaos 開始前記下
 ```
 
 ## 網頁前端

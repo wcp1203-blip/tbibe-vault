@@ -9,7 +9,9 @@ loads them into its nodes, creates the Secrets and ConfigMaps holding key
 material from `deploy/k8s/secrets/`, installs the Gateway API CRDs, Traefik
 (the Gateway implementation) and the object storage with Helm, applies
 `deploy/k8s/base/` with one key authority per share and waits for the
-workloads to be ready. The authorities come from `deploy/k8s/generated/`,
+workloads to be ready. Unless given `--no-monitoring`, it also installs
+Prometheus and Grafana into the `monitoring` namespace, with the dashboard
+from `deploy/k8s/dashboards/` (ADR-006). The authorities come from `deploy/k8s/generated/`,
 which `up` rewrites each time from the key material (see `write_manifests`).
 Running it again rebuilds and reloads the images, restarts our workloads
 onto them, and leaves existing Secrets alone; one whose content differs
@@ -69,6 +71,21 @@ TRAEFIK_REPO = "https://traefik.github.io/charts"
 TRAEFIK_VERSION = "41.7.1"
 TRAEFIK_VALUES = "deploy/k8s/traefik-values.yaml"
 TRAEFIK_NAMESPACE = "traefik"
+
+# Monitoring: Prometheus (server and kube-state-metrics) and Grafana, pinned,
+# in their own namespace (ADR-006). The dashboard is a file in the repository
+# that Grafana loads from a ConfigMap.
+MONITORING_NAMESPACE = "monitoring"
+PROMETHEUS_CHART = "prometheus"
+PROMETHEUS_REPO = "https://prometheus-community.github.io/helm-charts"
+PROMETHEUS_VERSION = "29.47.2"
+PROMETHEUS_VALUES = "deploy/k8s/prometheus-values.yaml"
+GRAFANA_CHART = "grafana"
+GRAFANA_REPO = "https://grafana-community.github.io/helm-charts"
+GRAFANA_VERSION = "14.4.1"
+GRAFANA_VALUES = "deploy/k8s/grafana-values.yaml"
+DASHBOARDS = HERE / "dashboards"
+DASHBOARD_CONFIGMAP = "tbibe-vault-dashboards"
 
 # (tag, build context, Dockerfile), relative to the repository root. The
 # manifests name the images CI publishes to GHCR; the local builds take those
@@ -244,6 +261,27 @@ def write_manifests(out: Path, n: int, fake_oauth: bool) -> Path:
     return out
 
 
+def prometheus_rules(n: int, t: int) -> dict:
+    """Helm values adding the recording rules the dashboard is built on.
+
+    n and t belong to the deployment, not to any one authority, so they come
+    from the key material as constant series rather than from a service."""
+    selector = f'namespace="{NAMESPACE}", statefulset=~"authority-[0-9]+"'
+    ready = f"sum(kube_statefulset_status_replicas_ready{{{selector}}})"
+    rules = [
+        {"record": "tbibe_vault:authorities", "expr": f"vector({n})"},
+        {"record": "tbibe_vault:threshold", "expr": f"vector({t})"},
+        # Authorities whose StatefulSet has its one Pod ready: a deleted or
+        # scaled-down authority counts 0 instead of disappearing.
+        {"record": "tbibe_vault:authorities_ready", "expr": ready},
+    ]
+    return {
+        "serverFiles": {
+            "recording_rules.yml": {"groups": [{"name": "tbibe-vault", "rules": rules}]}
+        }
+    }
+
+
 def _run(*command: str, input: bytes | None = None, check: bool = True, quiet: bool = False):
     if not quiet:
         print("+ " + " ".join(command), flush=True)
@@ -322,6 +360,32 @@ def _install_storage() -> None:
     )  # fmt: skip
 
 
+def _install_monitoring(n: int, t: int) -> None:
+    rules = GENERATED / "prometheus-rules.yaml"
+    # JSON is YAML; bytes, so Windows does not write CRLF.
+    rules.write_bytes(json.dumps(prometheus_rules(n, t), indent=2).encode("utf-8"))
+    _run(
+        "helm", "upgrade", "--install", "prometheus", PROMETHEUS_CHART,
+        "--repo", PROMETHEUS_REPO, "--version", PROMETHEUS_VERSION,
+        "--kube-context", CONTEXT, "--namespace", MONITORING_NAMESPACE, "--create-namespace",
+        "-f", PROMETHEUS_VALUES, "-f", str(rules), "--wait", "--timeout", "5m",
+    )  # fmt: skip
+    # Before Grafana, whose Pod mounts it. Replaced whenever the file changes;
+    # Grafana picks up the new version on its own.
+    manifest = _kubectl(
+        "create", "configmap", DASHBOARD_CONFIGMAP, "-n", MONITORING_NAMESPACE,
+        f"--from-file={DASHBOARDS}", "--dry-run=client", "-o", "json",
+        quiet=True,
+    ).stdout  # fmt: skip
+    _kubectl("apply", "--server-side", "--force-conflicts", "-f", "-", input=manifest)
+    _run(
+        "helm", "upgrade", "--install", "grafana", GRAFANA_CHART,
+        "--repo", GRAFANA_REPO, "--version", GRAFANA_VERSION,
+        "--kube-context", CONTEXT, "--namespace", MONITORING_NAMESPACE,
+        "-f", GRAFANA_VALUES, "--wait", "--timeout", "5m",
+    )  # fmt: skip
+
+
 def _wait_for_rollouts() -> None:
     names = _kubectl(
         "get", "statefulset,deployment", "-n", NAMESPACE, "-l", PART_OF, "-o", "name",
@@ -331,14 +395,15 @@ def _wait_for_rollouts() -> None:
         _kubectl("rollout", "status", name, "-n", NAMESPACE, "--timeout", "180s")
 
 
-def up() -> None:
+def up(monitoring: bool = True) -> None:
     _require_tools()
     if not (SECRETS / "settings.json").exists():
         sys.exit(f"no key material in {SECRETS}; run python deploy/k8s/setup.py first")
     objects = key_material_objects(SECRETS)
     settings = json.loads((SECRETS / "settings.json").read_text("ascii"))
     fake_oauth = keymaterial.uses_fake_oauth(settings)
-    n = json.loads((SECRETS / "public.json").read_text("ascii"))["n"]
+    public = json.loads((SECRETS / "public.json").read_text("ascii"))
+    n, t = public["n"], public["k"]
     manifests = write_manifests(GENERATED, n, fake_oauth)
 
     existed = _cluster_exists()
@@ -357,6 +422,8 @@ def up() -> None:
         _create_or_check(obj)
     _install_gateway_controller()
     _install_storage()
+    if monitoring:
+        _install_monitoring(n, t)
     if fake_oauth:
         _apply_fake_oauth_script()
     _kubectl("apply", "-k", str(manifests))
@@ -388,8 +455,16 @@ def down() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["up", "down"])
+    parser.add_argument(
+        "--no-monitoring",
+        action="store_true",
+        help="up without Prometheus and Grafana (measure.yml, so they cost nothing)",
+    )
     args = parser.parse_args()
-    {"up": up, "down": down}[args.command]()
+    if args.command == "up":
+        up(monitoring=not args.no_monitoring)
+    else:
+        down()
 
 
 if __name__ == "__main__":

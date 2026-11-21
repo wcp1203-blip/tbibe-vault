@@ -279,6 +279,10 @@ _TRAEFIK = ("traefik", {"app.kubernetes.io/name": "traefik"})
 _STORAGE = (_NS, {"app.kubernetes.io/component": "seaweedfs-all-in-one"})
 _DNS = ("kube-system", {"k8s-app": "kube-dns"})
 _GITHUB = "140.82.112.3"  # an address of github.com
+_PROMETHEUS = (
+    "monitoring",
+    {"app.kubernetes.io/name": "prometheus", "app.kubernetes.io/component": "server"},
+)
 
 
 def _selects(selector: dict, labels: dict) -> bool:
@@ -356,7 +360,13 @@ def _pods(docs: list[dict]) -> dict[str, tuple[str, dict]]:
         w["metadata"]["name"]: (_NS, w["spec"]["template"]["metadata"]["labels"])
         for w in _workloads(docs)
     }
-    return pods | {"traefik": _TRAEFIK, "storage": _STORAGE, "dns": _DNS, "github": _GITHUB}
+    return pods | {
+        "traefik": _TRAEFIK,
+        "storage": _STORAGE,
+        "dns": _DNS,
+        "github": _GITHUB,
+        "prometheus": _PROMETHEUS,
+    }
 
 
 # (source, target, port) that must be allowed; every other pair is denied.
@@ -364,6 +374,8 @@ _ALLOWED = {
     ("traefik", "api", 8000),
     ("traefik", "auth", 8000),
     ("traefik", "frontend", 8080),
+    ("prometheus", "api", 9100),
+    ("prometheus", "auth", 9100),
     ("api", "storage", 8333),
     ("api", "dns", 53),
     ("auth", "dns", 53),
@@ -395,6 +407,7 @@ def test_who_may_reach_whom(n, with_fake_oauth, render):
     policies = [d for d in docs if d["kind"] == "NetworkPolicy"]
     pods = _pods(docs)
     allowed = _ALLOWED | {("traefik", a, 8000) for a in _authorities(n)}
+    allowed |= {("prometheus", a, 9100) for a in _authorities(n)}
     allowed |= _FAKE_OAUTH_ALLOWED if with_fake_oauth else set()
     port_of = _PORTS | dict.fromkeys(_authorities(n), 8000)
     sources = [name for name, pod in pods.items() if not isinstance(pod, str) and name != "dns"]
@@ -427,10 +440,10 @@ _METRICS_PORT = 9100
 
 
 @pytest.mark.parametrize("n", [3, 5])
-def test_metrics_port_is_declared_but_unreachable(n, render):
+def test_metrics_port_is_declared_and_only_prometheus_reaches_it(n, render):
     """Each Python service serves /metrics on 9100 (#48). No Service or route
-    points there, and until the monitoring stack is allowed in (#49) no Pod,
-    the Gateway included, may connect to it."""
+    points there, and only Prometheus may connect to it (#49): no other Pod,
+    the Gateway included."""
     docs = render(n, True)
     python_services = {"api", "auth", *_authorities(n)}
     for workload in _workloads(docs):
@@ -455,6 +468,18 @@ def test_metrics_port_is_declared_but_unreachable(n, render):
     pods = _pods(docs)
     for source, pod in pods.items():
         for target in python_services:
-            assert not _allowed(policies, pod, pods[target], _METRICS_PORT), (
-                f"{source} may reach {target}:{_METRICS_PORT}"
-            )
+            got = _allowed(policies, pod, pods[target], _METRICS_PORT)
+            assert got == (source == "prometheus"), f"{source} -> {target}:{_METRICS_PORT}: {got}"
+
+
+def test_object_storage_volumes_fit_their_claim():
+    """A fixed number of fixed-size volumes inside the claim, rather than a
+    count the volume server derives from the host's free disk (#49)."""
+    values = yaml.safe_load((_K8S / "seaweedfs-values.yaml").read_text("utf-8"))
+    (data_dir,) = values["volume"]["dataDirs"]
+    count, size_mib = data_dir["maxVolumes"], values["master"]["volumeSizeLimitMB"]
+    claim = values["allInOne"]["data"]["size"]
+    assert claim.endswith("Gi")
+    assert count > 0, "0 lets the volume server size itself from the host disk"
+    assert count * size_mib <= int(claim[:-2]) * 1024
+    assert size_mib > 50, "a volume must hold the largest upload (50 MiB)"

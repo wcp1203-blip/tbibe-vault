@@ -197,6 +197,7 @@ namespace 裡預設拒絕所有進入的連線，我們自己的工作負載也�
 | 身分驗證服務 | 叢集外的 HTTPS（GitHub；不含私有網段） | 443 |
 | 身分驗證服務 | 模擬的 OAuth 提供者（只在 fake-oauth 設定裡） | 8000 |
 | 物件儲存 | 自己（經由自己的 Service） | 全部 |
+| Prometheus（`monitoring` namespace） | 檔案 API、身分驗證服務、各金鑰機構的 `/metrics` | 9100 |
 
 表上沒有的都不通，特別是：金鑰機構之間、機構到物件儲存、檔案 API 與身分驗證服務到機構。金鑰機構與網頁前端完全不能往外連。物件儲存不是我們的工作負載，不限制它往外的連線，但我們的 Pod 都不收它的連線。`tests/test_k8s_manifests.py` 拿這張表逐項比對 NetworkPolicy；從各 Pod 裡實際連一次，確認允許的通、拒絕的不通：
 
@@ -252,7 +253,7 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 
 ## 指標
 
-金鑰機構、檔案 API、身分驗證服務都在自己的 9100 埠提供 Prometheus 格式的 `/metrics`（`services/metrics.py`），和服務本身的 8000 埠分開。Gateway 和 compose 的 Nginx 只會轉送到 8000，所以從外面打 `https://localhost:8443/.../metrics` 只會拿到 404。叢集裡誰能連 9100 由預設全擋的 NetworkPolicy 決定：目前沒有任何 Pod 可以，等 #49 部署 Prometheus 時再只開放給它。
+金鑰機構、檔案 API、身分驗證服務都在自己的 9100 埠提供 Prometheus 格式的 `/metrics`（`services/metrics.py`），和服務本身的 8000 埠分開。Gateway 和 compose 的 Nginx 只會轉送到 8000，所以從外面打 `https://localhost:8443/.../metrics` 只會拿到 404。叢集裡誰能連 9100 由預設全擋的 NetworkPolicy 決定：只有 `monitoring` namespace 裡的 Prometheus 可以（見下一節）。
 
 | 指標 | 標籤 | 服務 |
 | --- | --- | --- |
@@ -262,6 +263,39 @@ uvicorn services.auth.app:app_from_env --factory --port 8002
 | `api_storage_errors_total` | `operation`：`put`、`get`、`list`、`check` | 檔案 API |
 
 `route` 是路由的樣板（例如 `/files/{file_id}`），不是請求實際送來的路徑，對不到任何路由的請求一律記成 `unmatched`。所以標籤裡不會出現 email 或檔案 id，指標不會變成另一份「誰在什麼時候取了金鑰」的紀錄。另外還有 `process_*`（CPU、記憶體、開啟的檔案數）。
+
+## 監控
+
+`cluster.py up` 會把 Prometheus 與 Grafana 裝進 `monitoring` namespace（ADR-006），兩個 Helm chart 的版本固定在 `deploy/k8s/cluster.py`，設定在 `deploy/k8s/prometheus-values.yaml` 與 `deploy/k8s/grafana-values.yaml`。它們都放在控制平面節點上，不佔兩個 worker 的資源，容錯 demo drain worker 時也不會被搬走。不想裝的話用 `cluster.py up --no-monitoring`。
+
+Prometheus 每 5 秒抓一次：三個服務的 `/metrics`、Gateway（Traefik）、kube-state-metrics。儀表板是 `deploy/k8s/dashboards/tbibe-vault.json`，`up` 時自動載入 Grafana，畫面上不能改；要改就改這個檔案，再跑一次 `up`。
+
+Grafana 不經由 Gateway 對外，用 port-forward 連（Git Bash）：
+
+```bash
+kubectl --context kind-tbibe-vault -n monitoring port-forward svc/grafana 3000:80
+```
+
+然後打開 http://localhost:3000，不用登入就能看儀表板（匿名，只能看）。要改 Grafana 的設定才需要管理員密碼：
+
+```bash
+kubectl --context kind-tbibe-vault -n monitoring get secret grafana -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+儀表板上有：可用機構數與門檻 t 的對照、能不能取得金鑰、各機構是否在線、`/extract` 依結果的請求率與延遲、Gateway 回給客戶端的結果、Pod 重啟次數，以及各服務的請求率、檔案 API 的傳輸量與物件儲存錯誤。解密在客戶端進行，伺服器看不到成功或失敗；最接近的是 Gateway 對每個機構路由回的狀態碼：至少 t 個回 200，客戶端才組得出金鑰。
+
+邊跑容錯 demo 邊看儀表板，就能看到機構被刪掉、可用數降到 t 以下、再恢復：
+
+```bash
+python deploy/k8s/chaos.py --seed 7
+```
+
+檢查每個抓取目標都是 up、儀表板已載入，以及跑完 chaos 後，Prometheus 確實看到可用數低於 t 再恢復：
+
+```bash
+python deploy/k8s/check_monitoring.py
+python deploy/k8s/check_monitoring.py --after-chaos "$START"   # START=$(date +%s)，在 chaos 開始前記下
+```
 
 ## 網頁前端
 
@@ -324,5 +358,6 @@ python deploy/k8s/measure.py summarize measure.json
 - [ADR-003：檔案 API 的身分驗證與下載權限](docs/adr/003-file-api-authentication.md)
 - [ADR-004：金鑰機構在 K8s 上，每個機構各一個 StatefulSet](docs/adr/004-key-authorities-on-kubernetes.md)
 - [ADR-005：K8s 的入口用 Gateway API，實作選 Traefik](docs/adr/005-gateway-api-with-traefik.md)
+- [ADR-006：監控用 prometheus 與 grafana 兩個 chart，放在控制平面節點](docs/adr/006-monitoring-with-prometheus-and-grafana.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
 - [開發日誌](docs/devlog/)

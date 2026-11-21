@@ -1,0 +1,135 @@
+# Values for the prometheus-community `prometheus` chart (ADR-006), installed
+# by cluster.py into the `monitoring` namespace as the release `prometheus`:
+#
+#   helm upgrade --install prometheus prometheus \
+#     --repo https://prometheus-community.github.io/helm-charts --version 29.47.2 \
+#     --namespace monitoring --create-namespace \
+#     -f deploy/k8s/prometheus-values.yaml -f deploy/k8s/generated/prometheus-rules.yaml
+#
+# The second file holds the recording rules that carry n and t; cluster.py
+# writes it from the key material (see `prometheus_rules`).
+#
+# Only the Prometheus server and kube-state-metrics: no Alertmanager, node
+# exporter or Pushgateway. Everything runs on the control-plane node, so it
+# takes nothing from the two workers and survives the fault-tolerance demo
+# draining one of them.
+
+alertmanager:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+
+kube-state-metrics:
+  enabled: true
+  # Our namespace only, and only what the dashboard uses: whether each
+  # authority's StatefulSet has a ready Pod, and container restarts.
+  namespaces: tbibe-vault
+  collectors: [pods, statefulsets, deployments]
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+server:
+  global:
+    # Short, so a Pod that is gone for the ~6 s it takes to rebuild one
+    # (#47) still shows on the dashboard.
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    evaluation_interval: 5s
+  retention: 1d
+  persistentVolume:
+    enabled: false
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+configmapReload:
+  prometheus:
+    resources:
+      requests:
+        cpu: 5m
+        memory: 16Mi
+      limits:
+        cpu: 50m
+        memory: 64Mi
+
+# The chart's default jobs scrape the whole cluster; ours are below.
+scrapeConfigs:
+  kubernetes-api-servers:
+    enabled: false
+  kubernetes-nodes:
+    enabled: false
+  kubernetes-nodes-cadvisor:
+    enabled: false
+  kubernetes-service-endpoints:
+    enabled: false
+  kubernetes-service-endpoints-slow:
+    enabled: false
+  prometheus-pushgateway:
+    enabled: false
+  kubernetes-services:
+    enabled: false
+  kubernetes-pods:
+    enabled: false
+  kubernetes-pods-slow:
+    enabled: false
+
+  # Every container port named `metrics` in our namespace: the key
+  # authorities, the file API and the identity service (#48). Each target
+  # is one Pod; an authority's number becomes the `authority` label.
+  tbibe-vault:
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [tbibe-vault]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        target_label: component
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance]
+        regex: authority-([0-9]+)
+        target_label: authority
+
+  # The Gateway: what clients got back from each route, the authorities'
+  # included. Traefik serves its metrics on its own port `metrics`.
+  traefik:
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [traefik]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+
+  kube-state-metrics:
+    static_configs:
+      - targets: [prometheus-kube-state-metrics:8080]

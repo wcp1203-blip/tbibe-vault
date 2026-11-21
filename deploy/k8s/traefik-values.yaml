@@ -55,3 +55,11 @@ resources:
   limits:
     cpu: "1"
     memory: 512Mi
+
+# Prometheus scrapes these from the Pod's `metrics` port (9100, not on the
+# Service; ADR-006). Per router, so a request to an authority that is down
+# is still counted against that authority's route.
+metrics:
+  prometheus:
+    addRoutersLabels: true
+    addServicesLabels: true

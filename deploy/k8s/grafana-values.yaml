@@ -1,0 +1,82 @@
+# Values for the grafana-community `grafana` chart (ADR-006), installed by
+# cluster.py into the `monitoring` namespace as the release `grafana`:
+#
+#   helm upgrade --install grafana grafana \
+#     --repo https://grafana-community.github.io/helm-charts --version 14.4.1 \
+#     --namespace monitoring -f deploy/k8s/grafana-values.yaml
+#
+# The data source and the dashboard are provisioned from files, never made
+# by hand in the UI: the dashboard is deploy/k8s/dashboards/tbibe-vault.json,
+# which cluster.py puts into the ConfigMap `tbibe-vault-dashboards` before
+# installing this.
+#
+# Grafana is not behind the Gateway. It is reached with
+#   kubectl --context kind-tbibe-vault -n monitoring port-forward svc/grafana 3000:80
+# and anyone who can do that may view, without signing in. Changing anything
+# needs the admin password, which the chart generates into the Secret
+# `grafana`.
+
+testFramework:
+  enabled: false
+
+persistence:
+  enabled: false
+initChownData:
+  enabled: false
+
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+grafana.ini:
+  analytics:
+    check_for_updates: false
+    reporting_enabled: false
+  auth.anonymous:
+    enabled: true
+    org_role: Viewer
+  dashboards:
+    default_home_dashboard_path: /var/lib/grafana/dashboards/default/tbibe-vault.json
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        url: http://prometheus-server.monitoring.svc
+        access: proxy
+        isDefault: true
+        editable: false
+        jsonData:
+          # Prometheus scrapes every 5 s; $__rate_interval follows this.
+          timeInterval: 5s
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: default
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        updateIntervalSeconds: 10
+        options:
+          path: /var/lib/grafana/dashboards/default
+
+dashboardsConfigMaps:
+  default: tbibe-vault-dashboards

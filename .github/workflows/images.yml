@@ -85,6 +85,9 @@ jobs:
       - run: python deploy/k8s/check_storage.py
       - run: python deploy/k8s/check_probes.py
       - run: python deploy/smoke_test.py kind
+      # Every Prometheus target up, the dashboard loaded, and the smoke
+      # test's requests counted (ADR-006).
+      - run: python deploy/k8s/check_monitoring.py
       # The compose job's `stop authority-2`, taken to the threshold: with
       # n - t authorities' Pods deleted and not replaced the smoke test still
       # passes, with one more it is refused the key, and it passes again
@@ -94,7 +97,11 @@ jobs:
       # deletions, exactly t, below t, back, and a drained worker, with a
       # client decrypting throughout.
       - name: Fault-tolerance demo, short
-        run: python deploy/k8s/chaos.py --seed 1 --rounds 2 --hold 8 --report chaos.json
+        run: |
+          echo "CHAOS_START=$(date +%s)" >> "$GITHUB_ENV"
+          python deploy/k8s/chaos.py --seed 1 --rounds 2 --hold 8 --report chaos.json
+      # What the dashboard shows of it: below t, and every authority back.
+      - run: python deploy/k8s/check_monitoring.py --after-chaos "$CHAOS_START"
       - name: A second up leaves the Secrets alone
         run: |
           python deploy/k8s/cluster.py up | tee up.log
@@ -113,6 +120,9 @@ jobs:
           $KUBECTL logs -l app.kubernetes.io/name=seaweedfs --all-containers --prefix --tail=100
           $KUBECTL get gateway,httproute,middleware,networkpolicy -o yaml
           kubectl --context kind-tbibe-vault -n traefik logs -l app.kubernetes.io/name=traefik --tail=200
+          kubectl --context kind-tbibe-vault -n monitoring get all,configmaps
+          kubectl --context kind-tbibe-vault -n monitoring logs -l app.kubernetes.io/name=prometheus --all-containers --tail=100
+          kubectl --context kind-tbibe-vault -n monitoring logs -l app.kubernetes.io/name=grafana --tail=100
       - if: always()
         run: python deploy/k8s/cluster.py down
 

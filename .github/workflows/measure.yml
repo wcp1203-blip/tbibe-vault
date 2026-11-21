@@ -39,7 +39,9 @@ jobs:
           curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
           sudo install kind /usr/local/bin/kind
       - run: python deploy/k8s/setup.py --n ${{ matrix.n }} --t ${{ matrix.t }}
-      - run: python deploy/k8s/cluster.py up
+      # Without Prometheus and Grafana: their scraping would be in the numbers,
+      # and the measurements stay comparable with #47's.
+      - run: python deploy/k8s/cluster.py up --no-monitoring
       - run: python deploy/smoke_test.py kind
       - run: python deploy/k8s/measure.py run --out measure-n${{ matrix.n }}-t${{ matrix.t }}.json
       - uses: actions/upload-artifact@v4

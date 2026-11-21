@@ -67,3 +67,30 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: seaweedfs-all-in-one
+---
+# Prometheus, in the monitoring namespace, scrapes each Python service's
+# /metrics on its own port 9100 (ADR-006); nothing else reaches that port,
+# the Gateway included.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-to-metrics
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [api, auth, authority]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+              app.kubernetes.io/component: server
+      ports:
+        - protocol: TCP
+          port: 9100

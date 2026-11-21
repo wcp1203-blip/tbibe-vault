@@ -470,3 +470,16 @@ def test_metrics_port_is_declared_and_only_prometheus_reaches_it(n, render):
         for target in python_services:
             got = _allowed(policies, pod, pods[target], _METRICS_PORT)
             assert got == (source == "prometheus"), f"{source} -> {target}:{_METRICS_PORT}: {got}"
+
+
+def test_object_storage_volumes_fit_their_claim():
+    """A fixed number of fixed-size volumes inside the claim, rather than a
+    count the volume server derives from the host's free disk (#49)."""
+    values = yaml.safe_load((_K8S / "seaweedfs-values.yaml").read_text("utf-8"))
+    (data_dir,) = values["volume"]["dataDirs"]
+    count, size_mib = data_dir["maxVolumes"], values["master"]["volumeSizeLimitMB"]
+    claim = values["allInOne"]["data"]["size"]
+    assert claim.endswith("Gi")
+    assert count > 0, "0 lets the volume server size itself from the host disk"
+    assert count * size_mib <= int(claim[:-2]) * 1024
+    assert size_mib > 50, "a volume must hold the largest upload (50 MiB)"

@@ -19,8 +19,21 @@ global:
 # enables by default.
 master:
   enabled: false
+  # Read by the all-in-one Pod too. Small volumes, so a fixed number of them
+  # fits the 2Gi claim below; still above the file API's 50 MiB upload limit.
+  volumeSizeLimitMB: 64
 volume:
   enabled: false
+  # The all-in-one Pod takes only maxVolumes from here. The chart's default 0
+  # lets the volume server size itself from the free space it sees, which on
+  # kind's local-path is the whole host disk: on a CI runner with a little
+  # less free disk than usual it allowed only the filer's own volumes, and
+  # every upload failed with "no free volumes left" (#49). 24 x 64 MiB =
+  # 1.5 GiB, inside the claim whatever the host has.
+  dataDirs:
+    - name: data
+      type: custom
+      maxVolumes: 24
 filer:
   enabled: false
 

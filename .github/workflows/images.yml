@@ -179,6 +179,11 @@ jobs:
       - if: always()
         run: python deploy/k8s/cluster.py down
 
+  # Pushes the four images to GHCR, then signs each by digest with cosign
+  # keyless (#62): the certificate names this workflow on main, through the
+  # job's GitHub OIDC token and Sigstore, so there is no private key to keep.
+  # A CycloneDX SBOM from Trivy is attached as a signed attestation, and both
+  # are verified against that identity before the job passes.
   publish:
     if: github.event_name == 'push'
     needs: [compose-smoke, scan]
@@ -186,6 +191,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write  # the OIDC token cosign trades for a signing certificate
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.service }}
+      IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/images.yml@refs/heads/main
+      ISSUER: https://token.actions.githubusercontent.com
     strategy:
       matrix:
         include:
@@ -202,15 +212,46 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}-${{ matrix.service }}:${{ github.sha }}
-            ghcr.io/${{ github.repository }}-${{ matrix.service }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - uses: ./.github/actions/setup-cosign
+      - uses: ./.github/actions/setup-trivy
+      # By digest, never by tag: a tag can be moved to another image after
+      # it is signed, the digest is the image.
+      - name: Sign
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      - name: Attach the SBOM
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          trivy image --no-progress --format cyclonedx --output sbom.cdx.json "$REF"
+          cosign attest --yes --type cyclonedx --predicate sbom.cdx.json "$REF"
+      - name: Verify
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          cosign verify --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" "$REF" > /dev/null
+          cosign verify-attestation --type cyclonedx \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "$ISSUER" "$REF" > /dev/null
+          # Another workflow of this repository must not pass for this one.
+          if cosign verify --certificate-identity "${IDENTITY/images.yml/ci.yml}" \
+            --certificate-oidc-issuer "$ISSUER" "$REF" > /dev/null 2>&1; then
+            echo "verified under the wrong identity" >&2
+            exit 1
+          fi
+          echo "Signed and verified: \`$REF\`" >> "$GITHUB_STEP_SUMMARY"

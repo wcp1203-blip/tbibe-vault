@@ -383,6 +383,23 @@ trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
 
 前端是 `docker build -t tbibe-vault-frontend:scan frontend`。結束碼是 1 就表示有要處理的漏洞。
 
+## Image 簽章
+
+main 上的 `publish` job 推到 GHCR 之後，用 [cosign](https://docs.sigstore.dev/cosign/) keyless 依 digest 簽署四個 image：簽章憑證由 Sigstore 依 GitHub Actions 的 OIDC 身分發出，寫明是這個 repo 的 `images.yml` 在 main 上簽的，所以沒有任何私鑰要保管。同一個 job 也用 Trivy 產生 CycloneDX 格式的 SBOM，以簽過的 attestation 附在 image 上，簽完馬上驗證。cosign 的版本與 SHA-256 固定在 `.github/actions/setup-cosign/action.yml`。
+
+在自己的電腦上驗證（需要 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.x 以上），以 api 為例：
+
+```bash
+cosign verify \
+  --certificate-identity https://github.com/wcp1203-blip/tbibe-vault/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/wcp1203-blip/tbibe-vault-api:latest
+```
+
+另外三個把 `api` 換成 `authority`、`auth`、`frontend`。驗證 SBOM 是把 `cosign verify` 換成 `cosign verify-attestation --type cyclonedx`，加上 `| jq -r .payload | base64 -d | jq .predicate` 可以看內容。`--certificate-identity` 換成別的值（例如 `.../workflows/ci.yml@refs/heads/main`，或別的分支）就會驗證失敗：只有 main 上的 `images.yml` 簽的才算數。
+
+已知限制：叢集沒有強制只跑簽過的 image（沒有裝 Kyverno 或 policy-controller），因為 kind 叢集跑的是本機 build 的 `:dev` image，本來就沒有簽章。
+
 ## 網頁前端
 
 `frontend/` 是不需要建置的靜態網頁：用 GitHub 登入後列出寄給自己的檔案，可以下載密文，並給出每個檔案的解密指令。它不解密也不上傳，這兩件事要在本機做加解密，只能用命令列工具（ADR-001 決定 1、ADR-003 決定 5）。

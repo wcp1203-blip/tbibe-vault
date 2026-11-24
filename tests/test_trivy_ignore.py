@@ -64,3 +64,10 @@ def test_trivy_is_pinned_and_checked():
         for s in job["steps"]
     ]
     assert not any("trivy-action" in u or "setup-trivy@" in u for u in uses)
+
+
+def test_frontend_takes_fixes_newer_than_its_base_image():
+    dockerfile = (ROOT / "frontend/Dockerfile").read_text("utf-8")
+    users = re.findall(r"^USER (\S+)", dockerfile, re.M)
+    assert users[0] == "root" and "apk upgrade" in dockerfile
+    assert users[-1] == "101", "runs as the user the Deployment's runAsUser expects"

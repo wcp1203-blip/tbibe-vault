@@ -398,6 +398,15 @@ cosign verify \
 
 另外三個把 `api` 換成 `authority`、`auth`、`frontend`。驗證 SBOM 是把 `cosign verify` 換成 `cosign verify-attestation --type cyclonedx`，加上 `| jq -r .payload | base64 -d | jq .predicate` 可以看內容。`--certificate-identity` 換成別的值（例如 `.../workflows/ci.yml@refs/heads/main`，或別的分支）就會驗證失敗：只有 main 上的 `images.yml` 簽的才算數。
 
+不想安裝 cosign，有 Docker 就能用 Sigstore 發布的 cosign image 跑同一個指令（Git Bash 要先 `export MSYS_NO_PATHCONV=1`，不然 `/.github/...` 這類參數會被改寫成 Windows 路徑）：
+
+```bash
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.4 verify \
+  --certificate-identity https://github.com/wcp1203-blip/tbibe-vault/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/wcp1203-blip/tbibe-vault-api:latest
+```
+
 已知限制：叢集沒有強制只跑簽過的 image（沒有裝 Kyverno 或 policy-controller），因為 kind 叢集跑的是本機 build 的 `:dev` image，本來就沒有簽章。
 
 ## 網頁前端

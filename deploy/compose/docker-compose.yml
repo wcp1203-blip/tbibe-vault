@@ -137,7 +137,7 @@ services:
 
   nginx:
     <<: *hardening
-    image: nginxinc/nginx-unprivileged:1.27-alpine
+    image: nginxinc/nginx-unprivileged:1.30-alpine
     ports:
       - "8443:8443"
     volumes:

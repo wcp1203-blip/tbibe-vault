@@ -1,0 +1,33 @@
+# Installs one pinned Trivy release from its GitHub release, checked against
+# a SHA-256 written here rather than one fetched alongside it, so a replaced
+# download fails instead of running (#61). Not aquasecurity/trivy-action or
+# setup-trivy: their tags can be moved, and a scanner sees every image.
+#
+# To upgrade: take the new version's line for trivy_<v>_Linux-64bit.tar.gz
+# from trivy_<v>_checksums.txt on its release page, and change both inputs.
+name: Set up Trivy
+description: Install a pinned, checksum-verified Trivy
+inputs:
+  version:
+    description: Trivy version, without the v
+    default: "0.76.2"
+  sha256:
+    description: SHA-256 of trivy_<version>_Linux-64bit.tar.gz
+    default: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        archive="trivy_${VERSION}_Linux-64bit.tar.gz"
+        dir="$(mktemp -d)"
+        curl -fsSLo "$dir/$archive" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${VERSION}/${archive}"
+        echo "${SHA256}  $dir/$archive" | sha256sum --check --strict
+        tar -xzf "$dir/$archive" -C "$dir" trivy
+        sudo install "$dir/trivy" /usr/local/bin/trivy
+        trivy --version

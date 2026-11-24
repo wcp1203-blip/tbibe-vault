@@ -8,10 +8,16 @@ FROM nginxinc/nginx-unprivileged:1.30-alpine
 # fails on any fix released in between. Take the fixes now: Alpine's for the
 # system packages, nginx.org's for nginx and its modules (the repository the
 # base image installs nginx from, signed with the key it leaves in
-# /etc/apk/keys). Then back to the unprivileged user the Pod runs as.
+# /etc/apk/keys). The base image pins nginx and its modules to exact
+# versions in /etc/apk/world, so upgrade alone leaves them be: tie them to
+# nginx.org's repository instead (Alpine's own nginx is another package with
+# the same name). Then back to the unprivileged user the Pod runs as.
 USER root
-RUN apk upgrade --no-cache \
-        --repository "https://nginx.org/packages/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" \
+RUN echo "@nginx https://nginx.org/packages/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" \
+        >> /etc/apk/repositories \
+    && sed -i -E 's/^(nginx[^=~<>@]*)[=~<>].*$/\1@nginx/' /etc/apk/world \
+    && cat /etc/apk/world \
+    && apk upgrade --no-cache \
     && nginx -v
 USER 101
 

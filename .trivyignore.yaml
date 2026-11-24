@@ -1,0 +1,12 @@
+# Vulnerabilities the image scan (#61) is told to let through. Each entry
+# needs `statement` (why it cannot be fixed now, or why it does not affect
+# this project) and `expired_at` (when to look again: the scan fails on it
+# again after that date). Never a whole package or severity at once.
+# tests/test_trivy_ignore.py checks the shape.
+#
+#   vulnerabilities:
+#     - id: CVE-2026-12345
+#       purls: [pkg:pypi/example@1.2.3]
+#       statement: only reachable through X, which no service calls
+#       expired_at: 2027-01-31
+vulnerabilities: []

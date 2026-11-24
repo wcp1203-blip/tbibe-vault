@@ -1,0 +1,66 @@
+"""The image scan's rules (#61): what fails CI, what may be let through, and
+that nothing unscanned is published. The scan itself runs in CI."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/images.yml").read_text("utf-8"))
+SETUP = yaml.safe_load((ROOT / ".github/actions/setup-trivy/action.yml").read_text("utf-8"))
+IGNORED = yaml.safe_load((ROOT / ".trivyignore.yaml").read_text("utf-8"))
+ID = re.compile(r"(CVE-\d{4}-\d{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3})")
+
+
+def _scan_command() -> str:
+    (step,) = [s for s in WORKFLOW["jobs"]["scan"]["steps"] if s.get("name") == "Scan"]
+    return step["run"]
+
+
+def test_every_exception_has_a_reason_and_an_expiry():
+    entries = IGNORED["vulnerabilities"]
+    assert isinstance(entries, list)
+    for entry in entries:
+        assert ID.fullmatch(entry["id"]), f"not one vulnerability: {entry['id']}"
+        assert len(entry.get("statement", "").strip()) >= 20, f"{entry['id']}: no reason"
+        expiry = entry["expired_at"]
+        assert isinstance(expiry, dt.date), f"{entry['id']}: expired_at is not a date"
+        assert entry.get("purls"), f"{entry['id']}: name the package it applies to"
+
+
+def test_high_and_critical_with_a_fix_fail_the_scan():
+    command = _scan_command()
+    assert "--exit-code 1" in command
+    assert "--severity HIGH,CRITICAL" in command
+    assert "--ignore-unfixed" in command
+    assert "--scanners vuln,secret" in command
+    assert "--ignorefile .trivyignore.yaml" in command
+    assert "pipefail" in command, "tee would hide Trivy's exit code"
+
+
+def test_every_published_image_is_scanned_first():
+    jobs = WORKFLOW["jobs"]
+    assert "scan" in jobs["publish"]["needs"]
+
+    def built(job: str) -> set[tuple[str, str]]:
+        return {(m["context"], m["file"]) for m in jobs[job]["strategy"]["matrix"]["include"]}
+
+    assert built("publish") == built("scan")
+
+
+def test_trivy_is_pinned_and_checked():
+    inputs = SETUP["inputs"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", inputs["version"]["default"])
+    assert re.fullmatch(r"[0-9a-f]{64}", inputs["sha256"]["default"])
+    (step,) = SETUP["runs"]["steps"]
+    assert "sha256sum --check --strict" in step["run"]
+    uses = [
+        s.get("uses", "")
+        for job in WORKFLOW["jobs"].values()
+        for s in job["steps"]
+    ]
+    assert not any("trivy-action" in u or "setup-trivy@" in u for u in uses)

@@ -365,6 +365,24 @@ kubectl --context kind-tbibe-vault -n monitoring get secret grafana -o jsonpath=
 python deploy/k8s/check_monitoring.py
 ```
 
+## 漏洞掃描
+
+CI 的 `scan` job 用 [Trivy](https://trivy.dev) 掃四個 image（authority、api、auth、frontend）：有 HIGH 或 CRITICAL、而且已經有修補版本的漏洞，或 image 裡留了密鑰，PR 就不能合併，main 上也不會發布到 GHCR（`publish` 要等 `scan`）。還沒有修補版本的漏洞只會列在報告裡，不擋。Trivy 的版本與安裝檔的 SHA-256 固定在 `.github/actions/setup-trivy/action.yml`，漏洞資料庫每次抓最新的。
+
+真的修不了、或確定不影響本專案的漏洞，才寫進 `.trivyignore.yaml`，每一條要寫明是哪個漏洞、哪個套件、理由與到期日，過期就會再擋下來；`tests/test_trivy_ignore.py` 檢查這些規則。
+
+叢集裡的第三方 image（SeaweedFS、Traefik、Prometheus、Grafana 等）不是我們能修的，`kind` job 建好叢集後掃一次、結果放進 job summary，只報告不擋（`deploy/k8s/scan_third_party.sh`）。
+
+在本機跑同樣的掃描（Git Bash，需要 Docker 與 [Trivy](https://trivy.dev/latest/getting-started/installation/)），以 api 為例：
+
+```bash
+docker build -t tbibe-vault-api:scan -f services/api/Dockerfile .
+trivy image --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+  --ignorefile .trivyignore.yaml --exit-code 1 tbibe-vault-api:scan
+```
+
+前端是 `docker build -t tbibe-vault-frontend:scan frontend`。結束碼是 1 就表示有要處理的漏洞。
+
 ## 網頁前端
 
 `frontend/` 是不需要建置的靜態網頁：用 GitHub 登入後列出寄給自己的檔案，可以下載密文，並給出每個檔案的解密指令。它不解密也不上傳，這兩件事要在本機做加解密，只能用命令列工具（ADR-001 決定 1、ADR-003 決定 5）。

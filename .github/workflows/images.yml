@@ -38,6 +38,51 @@ jobs:
       - if: always()
         run: docker compose down --volumes
 
+  # Builds each image the way publish does and scans it with Trivy (#61). A
+  # HIGH or CRITICAL vulnerability that already has a fix, or a secret left
+  # in the image, fails the PR and keeps the image from being published.
+  # Exceptions go in .trivyignore.yaml, each with a reason and an expiry.
+  scan:
+    name: scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {service: authority, context: ., file: services/authority/Dockerfile}
+          - {service: api, context: ., file: services/api/Dockerfile}
+          - {service: auth, context: ., file: services/auth/Dockerfile}
+          - {service: frontend, context: frontend, file: frontend/Dockerfile}
+    env:
+      IMAGE: tbibe-vault-${{ matrix.service }}:scan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-trivy
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+      - name: Scan
+        run: |
+          set -o pipefail
+          trivy image --no-progress --scanners vuln,secret \
+            --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile .trivyignore.yaml --exit-code 1 \
+            "$IMAGE" | tee trivy.txt
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### Trivy: ${{ matrix.service }}"
+            echo '```'
+            cat trivy.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # Builds the kind cluster from scratch the way the README does, checks each
   # piece, and runs the same smoke test as the compose job against it; once
   # with the default 3 authorities and threshold 2, once with 5 and 3.
@@ -71,6 +116,14 @@ jobs:
       - name: setup.py refuses to overwrite key material
         run: if python deploy/k8s/setup.py; then exit 1; fi
       - run: python deploy/k8s/cluster.py up
+      # The third-party images the cluster runs (storage, Gateway,
+      # monitoring), scanned for the record only: not ours to fix (#61).
+      - uses: ./.github/actions/setup-trivy
+        if: matrix.n == 3
+      - name: Third-party images, report only
+        if: matrix.n == 3
+        continue-on-error: true
+        run: bash deploy/k8s/scan_third_party.sh >> "$GITHUB_STEP_SUMMARY"
       - name: One authority per share, each share in its own Secret
         run: |
           test "$($KUBECTL get statefulset -l app.kubernetes.io/component=authority -o name | wc -l)" = ${{ matrix.n }}
@@ -128,7 +181,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: compose-smoke
+    needs: [compose-smoke, scan]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -126,6 +126,9 @@ def test_traefik_runs_on_our_rbac_and_watches_only_our_namespace():
     assert values["providers"]["kubernetesGateway"]["namespaces"] == [cluster.NAMESPACE]
     assert values["providers"]["kubernetesCRD"]["namespaces"] == [cluster.NAMESPACE]
     assert "serviceAccount" not in values, "the bindings name the chart's default account"
+    # Traefik cannot read its own Service outside the watched namespace.
+    status = values["providers"]["kubernetesGateway"]["statusAddress"]
+    assert status == {"hostname": "localhost", "service": {"enabled": False}}
 
 
 def test_gateway_rules_cover_what_the_gateway_uses():

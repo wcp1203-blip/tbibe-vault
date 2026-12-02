@@ -183,3 +183,25 @@ def test_kind_matrix_keeps_both_clusters_on_main_and_on_cluster_changes():
     assert '[{"n":3,"t":2},{"n":5,"t":3}]' in pick
     assert "!= pull_request" in pick, "main (push) always runs both"
     assert "deploy/k8s/" in pick and "deploy/keymaterial" in pick
+
+
+@pytest.mark.parametrize("namespace", ["tbibe-vault", None])
+def test_check_secrets_puts_the_scope_after_the_subcommand(namespace, monkeypatch):
+    """CI on 6dd0fd4: `kubectl --context c --all-namespaces auth can-i`
+    fails, since --all-namespaces is not a global flag."""
+    check_secrets = _load("check_secrets", _DEPLOY / "k8s" / "check_secrets.py")
+    calls = []
+
+    class Done:
+        stdout, stderr = b"no\n", b""
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return Done()
+
+    monkeypatch.setattr(check_secrets.subprocess, "run", run)
+    assert check_secrets._can("system:serviceaccount:a:b", "list", "secrets", namespace) is False
+    (cmd,) = calls
+    assert cmd[:5] == ["kubectl", "--context", cluster.CONTEXT, "auth", "can-i"]
+    scope = ["-n", namespace] if namespace else ["--all-namespaces"]
+    assert cmd[-len(scope):] == scope

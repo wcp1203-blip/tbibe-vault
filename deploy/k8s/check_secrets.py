@@ -81,10 +81,12 @@ def check_etcd(shares: dict[str, bytes]) -> None:
 
 
 def _can(user: str, verb: str, resource: str, namespace: str | None) -> bool:
-    args = ["auth", "can-i", verb, resource, f"--as={user}"]
+    # The scope goes after the subcommand: --all-namespaces is not a global
+    # flag, and kubectl takes a word before `auth` for a plugin's name.
+    args = ["auth", "can-i", verb, resource, f"--as={user}",
+            *(["-n", namespace] if namespace else ["--all-namespaces"])]
     result = subprocess.run(
-        ["kubectl", "--context", CONTEXT,
-         *(["-n", namespace] if namespace else ["--all-namespaces"]), *args],
+        ["kubectl", "--context", CONTEXT, *args],
         capture_output=True,
         check=False,
     )  # fmt: skip

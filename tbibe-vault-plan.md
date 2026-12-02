@@ -85,7 +85,7 @@ tbibe-vault/
 
 粗體的階段 5 是最低目標：做到這裡就有完整的 K8s 容錯 demo，後面兩個階段是加分。
 
-> **實際走向（2026-12-02 調整）：** 階段 0–5 照計畫完成，v0.5.0 已發布。階段 6 只做了 Trivy 與 cosign，Secret 保管方式（原本的 #63、#64）與 v0.6.0 不做，key share 的保管限制留在 ADR-001 的「不防什麼」；接著直接收尾 v1.0.0。下面的清單已依實際狀況勾選，沒做的項目註明原因。
+> **實際走向（2026-12-02 調整）：** 階段 0–5 照計畫完成，v0.5.0 已發布。階段 6 原本決定只做 Trivy 與 cosign；12-03 依指示在 `claude/finish-v1` branch 上補做了 Secret 保管（#63 ADR-007、#64 etcd 加密與 Traefik 權限）。v0.6.0 不另外發布，直接收尾 v1.0.0。下面的清單已依實際狀況勾選，沒做的項目註明原因。
 
 ### 階段 0｜準備（第 1 週）→ v0.0.1
 
@@ -136,7 +136,7 @@ tbibe-vault/
 
 - [x] CI 加 Trivy 掃描，有高風險漏洞就擋下
 - [x] 用 cosign 簽署 image
-- [ ] ~~Secret 管理方案（例如 Sealed Secrets），寫成 ADR~~：不做（#63、#64 關閉）。叢集管理員讀得到所有 share 仍是 ADR-001 的已知限制
+- [x] Secret 管理方案，寫成 ADR：ADR-007 比較後不用 Sealed Secrets，改成 etcd 靜態加密（secretbox），並把 Traefik 的 Secret 讀取範圍從整個叢集縮到我們的 namespace（#63、#64）。叢集管理員讀得到所有 share 仍是已知限制
 
 ### 階段 7｜收尾（第 12 週）→ v1.0.0
 
@@ -172,7 +172,7 @@ tbibe-vault/
 | 問題 | 答案來自 |
 | --- | --- |
 | 金鑰機構為什麼用 StatefulSet 而不是 Deployment？ | 階段 4 的 ADR |
-| key share 怎麼保管？K8s Secret 安全嗎？ | ADR-001「不防什麼」的叢集管理員一項與 ADR-004 的後果：每個機構的 Pod 只掛自己的 share，但能讀 Secret 的叢集管理員拿得到全部；正式環境要由不同組織各自營運 |
+| key share 怎麼保管？K8s Secret 安全嗎？ | ADR-007：預設只是 base64；我們加密了 etcd、收緊了 Traefik，並在 CI 列出誰讀得到 share。叢集管理員仍拿得到全部（ADR-001），正式環境要由不同組織各自營運 |
 | 一個 Pod 掛掉時系統發生什麼事？ | 階段 5 的 demo 與量測 |
 | 你的 CI/CD 流程是什麼？ | `.github/workflows/` |
 | 為什麼不用 MinIO 和 ingress-nginx？ | 專案目標一節的選型理由 |

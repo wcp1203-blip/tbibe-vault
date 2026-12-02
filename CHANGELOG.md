@@ -6,12 +6,15 @@
 
 ## [1.0.0]：收尾
 
-v0.6.0 沒有另外發布：階段 6 的安全強化只做了 image 掃描與簽章，併入這一版。
+v0.6.0 沒有另外發布，階段 6 的安全強化併入這一版。
 
 ### 新增
 
 - **image 漏洞掃描**（#61、#66）：CI 用 Trivy 掃四個 image。有已修補的 HIGH 或 CRITICAL 漏洞，或 image 裡留了密鑰，就擋下 PR，也不發布到 GHCR。Trivy 的版本與安裝檔的 SHA-256 都固定。例外寫在 `.trivyignore.yaml`，每條都要有理由與到期日。叢集裡的第三方 image 只出報告、不擋。
 - **image 簽章與 SBOM**（#62、#68、#69）：main 上發布到 GHCR 後，用 cosign keyless 依 digest 簽署，並附上簽過的 CycloneDX SBOM。README 有本機或 Docker 裡的驗證指令。
+- **etcd 裡的 Secret 加密**（#63、#64、ADR-007）：kind 叢集的 API server 用 `secretbox` 加密 Secret 後才寫進 etcd，金鑰由 `deploy/k8s/setup.py` 產生。
+- **Traefik 的 Secret 權限縮小**（#64）：不用 chart 的 ClusterRole（能讀整個叢集的 Secret），改用 `deploy/k8s/traefik-rbac.yaml`，只能讀 `tbibe-vault` 裡的 Secret。
+- **`deploy/k8s/check_secrets.py`**（#64）：CI 直接讀 etcd 確認 Secret 已加密，並列出叢集裡讀得到 share 的 ServiceAccount。
 - **模擬登入的登入頁**（#71、#74）：模擬的 OAuth 提供者有自己的登入頁，經由入口對外，輸入名字就能登入。瀏覽器與 `tbibe-vault login` 都能直接完成，不必再手動抄 `state`。
 - **快速開始**（#72）：README 開頭從 clone 到「bob 寄檔給 alice、停掉一個機構仍能解密」的完整步驟，加上 Mermaid 架構圖。
 - **命令列工具的設定由 `setup.py` 產生**（#72）：`deploy/compose/setup.py` 會在 `deploy/compose/client/`（git 忽略）產生 `config.json`、`public.json`、`tls.crt`，用 `TBIBE_VAULT_HOME` 指向它。
@@ -21,6 +24,7 @@ v0.6.0 沒有另外發布：階段 6 的安全強化只做了 image 掃描與簽
 - 三個 Python image 在最後一個 stage 執行 `apt-get upgrade`，套用 base image 之後才發布的 Debian 修補，和前端的 `apk upgrade` 一樣（#71）。
 - 四個 Dockerfile 的套件升級那一層以 `UPGRADE_DATE` 為 key，CI 每天重建一次。之前 GitHub Actions 的 build cache 一直沿用舊的那一層，前端的 `apk upgrade` 實際上沒有拿到新修補（#71）。
 - `check_monitoring.py` 改用 `max_over_time` 讀 `/extract` 的計數，最多等 60 秒，smoke test 之後才重啟的機構不會再讓檢查失敗（#71）。
+- CI 的 kind job 先用 layer cache 建好 image，再以 `cluster.py up --prebuilt` 載入；PR 只在改到叢集時才跑 n = 5 那組，main 上兩組都跑（#67）。
 - 規劃文件改成實際的走向；新增專案總結的開發日誌與本檔。
 
 ## [0.5.0]：容錯 demo 與監控（2026-11-24）

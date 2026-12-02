@@ -16,6 +16,9 @@ RUN pip install ".[api]"
 FROM python:3.12-slim
 # The base image is rebuilt only every few weeks, and the image scan (#61)
 # fails on any Debian fix released in between: take those fixes now.
+# Changes once a day in CI (images.yml), so the build cache cannot keep
+# this upgrade, and its stale packages, forever.
+ARG UPGRADE_DATE
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*

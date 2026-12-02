@@ -59,10 +59,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-trivy
       - uses: docker/setup-buildx-action@v3
+      # The Dockerfiles upgrade the base image's packages in a layer keyed on
+      # UPGRADE_DATE: without it the build cache would keep that layer, and
+      # its stale packages, forever. Once a day it is rebuilt with new fixes.
+      - id: date
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
           load: true
           tags: ${{ env.IMAGE }}
           cache-from: type=gha,scope=${{ matrix.service }}
@@ -211,11 +217,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # The Dockerfiles upgrade the base image's packages in a layer keyed on
+      # UPGRADE_DATE: without it the build cache would keep that layer, and
+      # its stale packages, forever. Once a day it is rebuilt with new fixes.
+      - id: date
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         id: build
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
           push: true
           tags: |
             ${{ env.IMAGE }}:${{ github.sha }}

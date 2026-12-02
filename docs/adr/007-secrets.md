@@ -13,7 +13,7 @@
 - `cluster.py up` 從這些檔案建立 Secret：每個機構一個 `authority-<i>-share`，另外有 `auth-keys`（ICA 與 session 的簽章金鑰）、`gateway-tls`、`storage-s3-config`、`api-s3-credentials`。內容和本機檔案不同時，`up` 會停下來，不會覆蓋。
 - K8s Secret 只是 base64。kind 的 API server 沒有設定 encryption at rest，所以 etcd 裡存的是明文：拿到 etcd 的資料檔或備份，就拿到所有 share。
 - 機構的 Pod 不掛 ServiceAccount token，share 以 0440 的檔案掛入（ADR-004）。
-- Gateway（Traefik）要讀 `gateway-tls` 才能終止 TLS，所以它的 ServiceAccount 有讀 Secret 的權限。範圍有多大（只有 `gateway-tls`、整個 namespace，還是整個叢集），由 #64 用 `kubectl auth can-i` 確認並寫進 README。如果涵蓋 `tbibe-vault` 的所有 Secret，被攻破的 Gateway 就拿得到全部 share。
+- Gateway（Traefik）要讀 `gateway-tls` 才能終止 TLS，所以它的 ServiceAccount 有讀 Secret 的權限。依 Traefik chart 的 `templates/rbac/clusterrole.yaml`，預設（`rbac.namespaced: false`）是一個 ClusterRole，對 `secrets` 有 `get`、`list`、`watch`，沒有 `resourceNames`，也不受 provider 的 `namespaces` 設定影響：**整個叢集的 Secret 它都讀得到**，被攻破的 Gateway 就拿得到全部 share。#64 用 `kubectl auth can-i` 在實際的叢集上確認並修正。
 - ADR-001 已經承認：能讀 Secret 的叢集管理員拿得到所有 share。
 
 ### 要防的對象
@@ -51,7 +51,7 @@
    - 選 `secretbox` 而不是 `aescbc` 或 `aesgcm`：K8s 文件不建議新設定用 `aescbc`；`aesgcm` 用同一把金鑰寫入太多次後必須輪換；`secretbox`（XSalsa20-Poly1305）沒有這兩個問題。
    - 不用 KMS v2：kind 上沒有真的 KMS，自己跑一個 KMS plugin，主機上一樣找得到金鑰，等於換個形式的本機金鑰。正式環境應該用 KMS v2。
 2. **不採用 Sealed Secrets、SOPS、External Secrets。** repo 不放 Secret 的做法維持不變，`cluster.py` 照樣從本機檔案建立 Secret，也照樣不覆蓋內容不同的 Secret。
-3. **確認並收緊 Gateway 讀 Secret 的權限。** #64 檢查 Traefik 的 ServiceAccount 能讀哪些 Secret；能讀到任何 `authority-<i>-share` 的話，改成只能讀 `gateway-tls`（例如 TLS 的 Secret 放進只給 Gateway 用的 namespace，再用 ReferenceGrant 授權）。
+3. **收緊 Gateway 讀 Secret 的權限。** Traefik 改用 namespace 範圍的 Role（chart 的 `rbac.namespaced: true`），只監看 `tbibe-vault`，不再讀得到其他 namespace 的 Secret。同一個 namespace 裡它仍讀得到所有 Secret：Traefik 用 list/watch 監看 Secret，`resourceNames` 對不帶名稱的 list 不起作用，只限定 `gateway-tls` 會讓它讀不到憑證。要讓它完全碰不到 share，得把 share 移到它不監看的 namespace（例如每個機構一個 namespace），牽動 Gateway 的跨 namespace 路由、NetworkPolicy 與監控，這次不做，列為已知限制並由檢查明確記下。
 4. **加一個檢查驗證上面的宣稱。** 新的 `check_*.py` 直接讀 etcd（在控制平面節點上用 `etcdctl`），確認每個 Secret 的值以 `k8s:enc:secretbox:v1:` 開頭、看不到 share 的明文；同時確認經由 API 讀到的內容和本機檔案相同，Gateway 讀不到機構的 share。
 
 ## 後果

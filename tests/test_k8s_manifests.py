@@ -78,6 +78,8 @@ def test_the_overlay_only_adds_the_simulated_provider(base, fake_oauth):
         ("Service", "fake-github"),
         ("NetworkPolicy", "auth-to-fake-github"),
         ("NetworkPolicy", "auth-egress-fake-github"),
+        ("NetworkPolicy", "gateway-to-fake-github"),
+        ("HTTPRoute", "fake-github"),
     }
     assert _names(base) <= _names(fake_oauth)
 
@@ -387,7 +389,7 @@ _ALLOWED = {
     ("storage", "dns", 53),
     ("storage", "github", 443),
 }
-_FAKE_OAUTH_ALLOWED = {("auth", "fake-github", 8000)}
+_FAKE_OAUTH_ALLOWED = {("auth", "fake-github", 8000), ("traefik", "fake-github", 8000)}
 _PORTS = {
     "api": 8000,
     "auth": 8000,

@@ -30,7 +30,7 @@ import threading
 import time
 from http.cookies import SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
@@ -42,25 +42,34 @@ from services.auth.app import STATE_COOKIE
 HERE = Path(__file__).resolve().parent
 STACK_SECRETS = {"compose": HERE / "compose" / "secrets", "kind": HERE / "k8s" / "secrets"}
 DEFAULT_BASE = "https://localhost:8443"
-FAKE_PROVIDER_HOST = "fake-github"
+FAKE_PROVIDER_PATH = "/fake-github/"
 
 
 def _finish_login(config: vault.Config, name: str, login_url: str) -> httpx.Response:
     """Play the browser from `login_url` to the identity service's final
-    redirect, signing in as <name>@example.com."""
+    redirect, signing in as <name>@example.com on the simulated provider's
+    page, reached through the stack's entry point as a browser would."""
     to_provider = httpx.get(login_url, verify=config.verify)
-    authorize = urlsplit(to_provider.headers["location"])
-    if authorize.hostname != FAKE_PROVIDER_HOST:
-        raise RuntimeError(
-            f"the stack signs in through {authorize.hostname}, not the simulated provider"
-        )
-    # The simulated provider has no consent page to visit: its code for an
-    # account is the account's name.
-    state = parse_qs(authorize.query)["state"][0]
+    page_url = urljoin(login_url, to_provider.headers["location"])
+    if not urlsplit(page_url).path.startswith(FAKE_PROVIDER_PATH):
+        raise RuntimeError(f"the stack signs in through {page_url}, not the simulated provider")
     cookie = SimpleCookie(to_provider.headers["set-cookie"])[STATE_COOKIE].value
+    query = parse_qs(urlsplit(page_url).query)
+
+    page = httpx.get(page_url, verify=config.verify)
+    if page.status_code != 200:
+        raise RuntimeError(f"sign-in page: {page.status_code} {page.text[:200]}")
+    signed_in = httpx.post(
+        page_url,
+        data={"name": name, "redirect_uri": query["redirect_uri"][0], "state": query["state"][0]},
+        verify=config.verify,
+    )
+    if signed_in.status_code != 303:
+        raise RuntimeError(f"sign-in page refused {name}: {signed_in.status_code}")
+    back = parse_qs(urlsplit(signed_in.headers["location"]).query)
     callback = httpx.get(
         f"{config.auth_url}/callback",
-        params={"code": name, "state": state},
+        params={"code": back["code"][0], "state": back["state"][0]},
         headers={"Cookie": f"{STATE_COOKIE}={cookie}"},
         verify=config.verify,
     )

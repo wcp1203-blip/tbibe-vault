@@ -58,7 +58,9 @@ docker compose -f deploy/compose/docker-compose.yml stop authority-2
 
 ### 登入方式
 
-`setup.py` 不帶參數時，登入走模擬的 OAuth 提供者（`deploy/compose/fake_github.py`）：它不驗證任何東西，任何人都能以任何身分登入，只給 smoke test 與 CI 用。它只在 compose 的 `fake-github` profile 下啟動，只在內部網路上，也不會進任何 image。
+`setup.py` 不帶參數時，登入走模擬的 OAuth 提供者（`deploy/compose/fake_github.py`）：它不驗證任何東西，任何人都能以任何身分登入，只供開發、smoke test 與 CI 使用。它只在 compose 的 `fake-github` profile 下啟動，也不會進任何 image。
+
+登入時（網頁上按登入，或 `tbibe-vault login` 打開的瀏覽器）會看到它的登入頁，輸入一個名字（小寫英數字），例如 `alice`，就以 `alice@example.com` 登入；換個名字就是另一個人。入口只對外開放這一頁（`/fake-github/login/oauth/authorize`），換 token 與讀 email 只在內部網路上，由身分驗證服務直接呼叫。
 
 要用真的 GitHub 登入，另建一個 OAuth App，callback URL 填 `https://localhost:8443/auth/callback`，然後：
 
@@ -196,6 +198,7 @@ namespace 裡預設拒絕所有進入的連線，我們自己的工作負載也�
 | 檔案 API、身分驗證服務 | 叢集的 DNS | 53 |
 | 身分驗證服務 | 叢集外的 HTTPS（GitHub；不含私有網段） | 443 |
 | 身分驗證服務 | 模擬的 OAuth 提供者（只在 fake-oauth 設定裡） | 8000 |
+| Gateway | 模擬的 OAuth 提供者的登入頁（只在 fake-oauth 設定裡） | 8000 |
 | 物件儲存 | 自己（經由自己的 Service） | 全部 |
 | Prometheus（`monitoring` namespace） | 檔案 API、身分驗證服務、各金鑰機構的 `/metrics` | 9100 |
 

@@ -113,3 +113,14 @@ def test_real_github_settings(tmp_path):
         "GITHUB_API_URL": "https://api.github.com",
     }
     assert _decoded(objects["auth-keys"])["github_client_secret"].strip() == b"s3cret"
+
+
+def test_fake_github_sends_browsers_through_the_entry_point(tmp_path):
+    directory = tmp_path / "secrets"
+    settings = keymaterial.generate(directory)
+    (directory / "settings.json").write_text(json.dumps(settings), "ascii")
+
+    assert keymaterial.uses_fake_oauth(settings)
+    objects = {obj["metadata"]["name"]: obj for obj in cluster.key_material_objects(directory)}
+    assert objects["oauth"]["data"]["GITHUB_BROWSER_URL"] == "/fake-github"
+    assert objects["oauth"]["data"]["GITHUB_WEB_URL"] == "http://fake-github:8000"

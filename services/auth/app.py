@@ -69,7 +69,7 @@ class Settings:
         GITHUB_CLIENT_SECRET_FILE, PUBLIC_URL (where browsers reach this
         service; the OAuth App's callback is PUBLIC_URL/callback) and
         AUTHORITY_COUNT. Optionally SESSION_TTL_SECONDS, and GITHUB_WEB_URL /
-        GITHUB_API_URL to point at a stand-in provider. Keys and the client
+        GITHUB_API_URL / GITHUB_BROWSER_URL to point at a stand-in provider. Keys and the client
         secret come from files so they can be mounted as secrets."""
         client_secret = Path(os.environ["GITHUB_CLIENT_SECRET_FILE"]).read_text("ascii").strip()
         github = GitHubOAuth(
@@ -77,6 +77,7 @@ class Settings:
             client_secret=client_secret,
             web_url=os.environ.get("GITHUB_WEB_URL", "https://github.com").rstrip("/"),
             api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/"),
+            browser_url=os.environ.get("GITHUB_BROWSER_URL", "").rstrip("/") or None,
         )
         authority_count = int(os.environ["AUTHORITY_COUNT"])
         if authority_count < 1:

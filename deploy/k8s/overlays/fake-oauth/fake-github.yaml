@@ -88,8 +88,7 @@ spec:
       port: 8000
       targetPort: http
 ---
-# Only the identity service talks to the simulated provider: the browser is
-# never sent there in this setup, and nothing else has a reason to.
+# The identity service exchanges codes with the simulated provider directly.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -122,6 +121,65 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: fake-github
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+# Browsers reach the sign-in page, and only that page, through the Gateway at
+# /fake-github/login/oauth/authorize (GITHUB_BROWSER_URL in the oauth
+# ConfigMap); the code exchange stays internal.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: fake-github
+spec:
+  parentRefs:
+    - name: tbibe-vault
+      sectionName: websecure
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /fake-github/login/oauth/authorize
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /login/oauth/authorize
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: max-age=31536000
+              - name: X-Content-Type-Options
+                value: nosniff
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: small-body
+      backendRefs:
+        - name: fake-github
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-to-fake-github
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fake-github
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
       ports:
         - protocol: TCP
           port: 8000

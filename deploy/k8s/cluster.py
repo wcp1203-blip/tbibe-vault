@@ -185,7 +185,13 @@ def key_material_objects(directory: Path) -> list[dict]:
                 "GITHUB_CLIENT_ID": settings["OAUTH_CLIENT_ID"],
                 "GITHUB_WEB_URL": settings.get("OAUTH_WEB_URL", "https://github.com"),
                 "GITHUB_API_URL": settings.get("OAUTH_API_URL", "https://api.github.com"),
-            },
+            }
+            # Only the simulated provider has a separate address for browsers.
+            | (
+                {"GITHUB_BROWSER_URL": settings["OAUTH_BROWSER_URL"]}
+                if "OAUTH_BROWSER_URL" in settings
+                else {}
+            ),
         ),
     ]
 

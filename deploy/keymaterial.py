@@ -39,6 +39,9 @@ N, K = 3, 2
 # Where the identity service reaches the simulated provider; the same
 # service name and port in compose and in the cluster.
 FAKE_OAUTH_URL = "http://fake-github:8000"
+# Browsers reach the simulated provider's sign-in page through the stack's
+# entry point; a path, so it works on whatever address that is.
+FAKE_OAUTH_BROWSER_URL = "/fake-github"
 
 
 def _write_signing_key(directory: Path, filename: str) -> str:
@@ -115,6 +118,7 @@ def _write_github_settings(
         "OAUTH_CLIENT_ID": "fake-github",
         "OAUTH_WEB_URL": FAKE_OAUTH_URL,
         "OAUTH_API_URL": FAKE_OAUTH_URL,
+        "OAUTH_BROWSER_URL": FAKE_OAUTH_BROWSER_URL,
     }
 
 

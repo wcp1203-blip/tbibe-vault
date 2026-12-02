@@ -24,6 +24,11 @@ class GitHubOAuth:
     client_secret: str
     web_url: str = "https://github.com"
     api_url: str = "https://api.github.com"
+    # Where browsers are sent to sign in, if not web_url: a stand-in provider
+    # the identity service reaches on an internal network but browsers reach
+    # through the entry point. May be a path, resolved against the page that
+    # started the sign-in.
+    browser_url: str | None = None
     transport: httpx.BaseTransport | None = None
     timeout: float = 10.0
 
@@ -36,7 +41,7 @@ class GitHubOAuth:
                 "state": state,
             }
         )
-        return f"{self.web_url}/login/oauth/authorize?{query}"
+        return f"{self.browser_url or self.web_url}/login/oauth/authorize?{query}"
 
     def verified_email(self, code: str, redirect_uri: str) -> str | None:
         """The account's primary email if GitHub has verified it, else None.

@@ -169,6 +169,20 @@ def test_python_services_wait_for_startup_before_liveness(fake_oauth):
         assert startup["periodSeconds"] * startup["failureThreshold"] >= 60, container["name"]
 
 
+def test_a_hung_authority_is_replaced_without_waiting_long(base):
+    """#67: check_probes.py waits for a frozen authority to be restarted.
+    The liveness probe it relies on keeps its production settings; only the
+    grace period, which a hung process ignores anyway, is short."""
+    authorities = [w for w in _workloads(base) if w["kind"] == "StatefulSet"]
+    assert len(authorities) == 3
+    for workload in authorities:
+        spec = workload["spec"]["template"]["spec"]
+        (container,) = spec["containers"]
+        liveness = container["livenessProbe"]
+        assert (liveness["periodSeconds"], liveness["failureThreshold"]) == (10, 3)
+        assert spec["terminationGracePeriodSeconds"] == 10
+
+
 def test_file_api_readiness_follows_the_object_storage(base):
     (api,) = [w for w in _workloads(base) if w["metadata"]["name"] == "api"]
     (container,) = api["spec"]["template"]["spec"]["containers"]

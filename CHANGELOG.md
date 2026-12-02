@@ -25,6 +25,7 @@ v0.6.0 沒有另外發布，階段 6 的安全強化併入這一版。
 - 四個 Dockerfile 的套件升級那一層以 `UPGRADE_DATE` 為 key，CI 每天重建一次。之前 GitHub Actions 的 build cache 一直沿用舊的那一層，前端的 `apk upgrade` 實際上沒有拿到新修補（#71）。
 - `check_monitoring.py` 改用 `max_over_time` 讀 `/extract` 的計數，最多等 60 秒，smoke test 之後才重啟的機構不會再讓檢查失敗（#71）。
 - CI 的 kind job 先用 layer cache 建好 image，再以 `cluster.py up --prebuilt` 載入；PR 只在改到叢集時才跑 n = 5 那組，main 上兩組都跑（#67）。
+- 金鑰機構的 `terminationGracePeriodSeconds` 從預設的 30 秒改成 10 秒。liveness probe 維持每 10 秒、連續 3 次失敗；`check_probes.py` 等凍結的機構被重啟時，少等約 20 秒（#67）。
 - 規劃文件改成實際的走向；新增專案總結的開發日誌與本檔。
 
 ## [0.5.0]：容錯 demo 與監控（2026-11-24）

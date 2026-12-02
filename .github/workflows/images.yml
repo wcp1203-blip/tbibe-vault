@@ -89,18 +89,40 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Which kind clusters to build (#67): both on main; on a pull request,
+  # (n=5, t=3) only when it changes the cluster's own files, since the rest
+  # is the same code under a second threshold.
+  kind-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          both='[{"n":3,"t":2},{"n":5,"t":3}]'
+          if [ "${{ github.event_name }}" != pull_request ] || git diff --name-only "$BASE" HEAD | grep -qE '^(deploy/k8s/|deploy/keymaterial\.py|\.github/workflows/images\.yml)'; then
+            echo "include=$both" >> "$GITHUB_OUTPUT"
+          else
+            echo 'include=[{"n":3,"t":2}]' >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   # Builds the kind cluster from scratch the way the README does, checks each
-  # piece, and runs the same smoke test as the compose job against it; once
-  # with the default 3 authorities and threshold 2, once with 5 and 3.
+  # piece, and runs the same smoke test as the compose job against it; with
+  # the default 3 authorities and threshold 2, and with 5 and 3 (see above).
   kind:
     name: kind (n=${{ matrix.n }}, t=${{ matrix.t }})
+    needs: kind-matrix
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {n: 3, t: 2}
-          - {n: 5, t: 3}
+        include: ${{ fromJSON(needs.kind-matrix.outputs.include) }}
     env:
       KIND_VERSION: v0.29.0
       KUBECTL: kubectl --context kind-tbibe-vault -n tbibe-vault
@@ -121,7 +143,45 @@ jobs:
       # `if` rather than `!`: bash -e ignores a negated command's status.
       - name: setup.py refuses to overwrite key material
         run: if python deploy/k8s/setup.py; then exit 1; fi
-      - run: python deploy/k8s/cluster.py up
+      # The four images from the layer cache publish fills (#67), so
+      # `up --prebuilt` only loads them: building them in `up` took most of
+      # its 5 minutes.
+      - uses: docker/setup-buildx-action@v3
+      - id: date
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/authority/Dockerfile
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
+          load: true
+          tags: ghcr.io/wcp1203-blip/tbibe-vault-authority:dev
+          cache-from: type=gha,scope=authority
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/api/Dockerfile
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
+          load: true
+          tags: ghcr.io/wcp1203-blip/tbibe-vault-api:dev
+          cache-from: type=gha,scope=api
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/auth/Dockerfile
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
+          load: true
+          tags: ghcr.io/wcp1203-blip/tbibe-vault-auth:dev
+          cache-from: type=gha,scope=auth
+      - uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          build-args: UPGRADE_DATE=${{ steps.date.outputs.today }}
+          load: true
+          tags: ghcr.io/wcp1203-blip/tbibe-vault-frontend:dev
+          cache-from: type=gha,scope=frontend
+      - run: python deploy/k8s/cluster.py up --prebuilt
       # The third-party images the cluster runs (storage, Gateway,
       # monitoring), scanned for the record only: not ours to fix (#61).
       - uses: ./.github/actions/setup-trivy
@@ -165,12 +225,12 @@ jobs:
       - run: python deploy/k8s/check_monitoring.py --after-chaos "$CHAOS_START"
       - name: A second up leaves the Secrets alone
         run: |
-          python deploy/k8s/cluster.py up | tee up.log
+          python deploy/k8s/cluster.py up --prebuilt | tee up.log
           grep -q "secret/authority-1-share unchanged" up.log
       - name: A changed Secret stops up instead of being overwritten
         run: |
           $KUBECTL patch secret authority-1-share -p '{"stringData":{"share":"00"}}'
-          if python deploy/k8s/cluster.py up; then exit 1; fi
+          if python deploy/k8s/cluster.py up --prebuilt; then exit 1; fi
           test "$($KUBECTL get secret authority-1-share -o jsonpath='{.data.share}' | base64 -d)" = 00
       - name: Cluster state
         if: failure()

@@ -193,7 +193,7 @@ kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 
 
 只刪 Pod 不夠：StatefulSet 幾秒內就會補一個回來。
 
-CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`，用 3 個機構（門檻 2）和 5 個機構（門檻 3）各跑一次。以下是每一部分的細節。
+CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`，用 3 個機構（門檻 2）和 5 個機構（門檻 3）各跑一次。PR 只改到叢集以外的檔案時只跑 3 個機構的那一組，main 上兩組都跑。CI 先用 layer cache 建好四個 image，再以 `cluster.py up --prebuilt` 直接載入叢集，不在 `up` 裡重新 build。以下是每一部分的細節。
 
 ### 金鑰材料與叢集
 

@@ -518,7 +518,7 @@ def _wait_for_rollouts() -> None:
         _kubectl("rollout", "status", name, "-n", NAMESPACE, "--timeout", "180s")
 
 
-def up(monitoring: bool = True) -> None:
+def up(monitoring: bool = True, prebuilt: bool = False) -> None:
     _require_tools()
     if not (SECRETS / "settings.json").exists():
         sys.exit(f"no key material in {SECRETS}; run python deploy/k8s/setup.py first")
@@ -538,8 +538,15 @@ def up(monitoring: bool = True) -> None:
     # in plain text.
     newly_encrypted = _enable_etcd_encryption()
 
-    for tag, context, dockerfile in IMAGES:
-        _run("docker", "build", "-f", dockerfile, "-t", tag, context)
+    if prebuilt:
+        # CI builds them first with its layer cache (#67); here only check.
+        missing = [tag for tag, _, _ in IMAGES
+                   if _run("docker", "image", "inspect", tag, check=False, quiet=True).returncode]
+        if missing:
+            sys.exit(f"--prebuilt, but not built: {', '.join(missing)}")
+    else:
+        for tag, context, dockerfile in IMAGES:
+            _run("docker", "build", "-f", dockerfile, "-t", tag, context)
     _run("kind", "load", "docker-image", "--name", CLUSTER, *(tag for tag, _, _ in IMAGES))
 
     # Key material before the workloads, so their Pods start with it mounted.
@@ -592,9 +599,14 @@ def main() -> None:
         action="store_true",
         help="up without Prometheus and Grafana (measure.yml, so they cost nothing)",
     )
+    parser.add_argument(
+        "--prebuilt",
+        action="store_true",
+        help="up with the four :dev images already built, not building them (CI, #67)",
+    )
     args = parser.parse_args()
     if args.command == "up":
-        up(monitoring=not args.no_monitoring)
+        up(monitoring=not args.no_monitoring, prebuilt=args.prebuilt)
     else:
         down()
 

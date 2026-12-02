@@ -147,5 +147,36 @@ def test_ci_checks_the_secrets_in_both_kind_clusters():
     runs = [step.get("run", "") for step in workflow["jobs"]["kind"]["steps"]]
     assert "python deploy/k8s/check_secrets.py" in runs
     assert runs.index("python deploy/k8s/check_secrets.py") > next(
-        i for i, r in enumerate(runs) if r == "python deploy/k8s/cluster.py up"
+        i for i, r in enumerate(runs) if r.startswith("python deploy/k8s/cluster.py up")
     )
+
+
+def _workflow() -> dict:
+    return yaml.safe_load((ROOT / ".github/workflows/images.yml").read_text("utf-8"))
+
+
+def test_kind_runs_prebuilt_images_from_the_layer_cache():
+    """#67: `up` no longer builds the images in CI; they come from the GHA
+    layer cache publish fills, under the tags the manifests name."""
+    steps = _workflow()["jobs"]["kind"]["steps"]
+    builds = [s for s in steps if s.get("uses", "").startswith("docker/build-push-action@")]
+    tags = {s["with"]["tags"] for s in builds}
+    assert tags == {tag for tag, _, _ in cluster.IMAGES}
+    for step in builds:
+        assert step["with"]["load"] is True
+        assert step["with"]["cache-from"].startswith("type=gha,scope=")
+        assert step["with"]["build-args"] == "UPGRADE_DATE=${{ steps.date.outputs.today }}"
+    ups = [s.get("run", "") for s in steps if "cluster.py up" in s.get("run", "")]
+    assert ups and all("cluster.py up --prebuilt" in run for run in ups)
+
+
+def test_kind_matrix_keeps_both_clusters_on_main_and_on_cluster_changes():
+    jobs = _workflow()["jobs"]
+    assert jobs["kind"]["needs"] == "kind-matrix"
+    assert jobs["kind"]["strategy"]["matrix"]["include"] == (
+        "${{ fromJSON(needs.kind-matrix.outputs.include) }}"
+    )
+    pick = jobs["kind-matrix"]["steps"][-1]["run"]
+    assert '[{"n":3,"t":2},{"n":5,"t":3}]' in pick
+    assert "!= pull_request" in pick, "main (push) always runs both"
+    assert "deploy/k8s/" in pick and "deploy/keymaterial" in pick

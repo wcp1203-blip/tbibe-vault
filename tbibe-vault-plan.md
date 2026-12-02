@@ -142,7 +142,7 @@ tbibe-vault/
 
 - [x] README：架構圖（Mermaid）、快速開始、量測結果（#72）。demo GIF 不做，理由同 demo 影片
 - [x] Release notes 與 CHANGELOG（#73）
-- [ ] 寫一篇技術文章（Medium 或個人網站）
+- [x] 寫一篇技術文章：草稿在 `docs/article.md`。發表到 Medium 或個人網站要等論文審查與 repo 公開的狀況（見「注意事項」）
 - [ ] Pin 到 GitHub 主頁：論文接受、repo 公開之後再做（見「注意事項」）
 
 ## 每週固定節奏

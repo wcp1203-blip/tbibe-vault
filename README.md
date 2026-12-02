@@ -4,6 +4,93 @@
 
 > 研究原型，未經安全稽核，請勿用於正式環境。
 
+## 快速開始
+
+需要 Python 3.11 以上、Docker（要在執行中）與 Git Bash 或任何 POSIX shell。從乾淨的 clone 開始，先安裝本專案：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate      # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[client,dev]"
+```
+
+產生開發用的金鑰材料，啟動 3 個金鑰機構（門檻 2）、身分驗證服務、檔案 API、網頁前端、物件儲存與 Nginx：
+
+```bash
+python deploy/compose/setup.py
+docker compose -f deploy/compose/docker-compose.yml up --build --wait
+```
+
+瀏覽器打開 <https://localhost:8443>（自簽憑證，瀏覽器會警告，選擇繼續），按登入，輸入 `alice`，就以 `alice@example.com` 登入。這是模擬登入，任何人都能登入成任何人，只供開發用（見「登入方式」）。
+
+接著用命令列工具，讓 bob 寄一個檔案給 alice。`setup.py` 已經在 `deploy/compose/client/` 產生了命令列工具的設定，指向它，不會寫到你的家目錄：
+
+```bash
+export TBIBE_VAULT_HOME=deploy/compose/client   # PowerShell: $env:TBIBE_VAULT_HOME = "deploy/compose/client"
+tbibe-vault login                                # 瀏覽器打開登入頁，輸入 bob
+echo "only alice can read this" > note.txt
+tbibe-vault send note.txt --to alice@example.com
+```
+
+換 alice 登入，列出寄給她的檔案，用 `list` 印出的 id 收下並解密：
+
+```bash
+tbibe-vault logout
+tbibe-vault login                                # 這次輸入 alice
+tbibe-vault list
+tbibe-vault receive <檔案 id> -o received.txt
+```
+
+`receive` 向各機構取私鑰碎片，在本機組合私鑰後解密；伺服器端看不到私鑰，也看不到檔案內容。停掉一個機構，剩下 2 個，仍然達到門檻，再收一次照樣成功；再停一個就低於門檻，取不到金鑰：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml stop authority-2
+tbibe-vault receive <檔案 id> -o received-again.txt
+```
+
+結束後停掉整套服務：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml down
+```
+
+要在 Kubernetes 上跑同一套、看容錯 demo 與監控儀表板，見「用 kind 在本機跑 Kubernetes」與「容錯 demo」。
+
+## 架構
+
+```mermaid
+flowchart LR
+    subgraph client["使用者的電腦"]
+        cli["命令列工具 tbibe-vault<br/>加密、組合私鑰、解密"]
+        browser["瀏覽器<br/>登入、列出與下載密文"]
+    end
+
+    subgraph stack["伺服器端（compose 或 kind）"]
+        gw["入口<br/>Nginx / Gateway API + Traefik<br/>TLS、限流、大小上限"]
+        auth["身分驗證服務（ICA）<br/>GitHub OAuth、簽盲化標籤"]
+        api["檔案 API<br/>只經手密文"]
+        store[("物件儲存<br/>SeaweedFS")]
+        subgraph authorities["n 個金鑰機構，各持一份 share"]
+            a1["機構 1"]
+            a2["機構 2"]
+            an["機構 n"]
+        end
+    end
+
+    cli -- HTTPS --> gw
+    browser -- HTTPS --> gw
+    gw --> auth
+    gw --> api
+    gw --> a1
+    gw --> a2
+    gw --> an
+    api --> store
+```
+
+- 寄件者用收件者的 email 加密：IBE 保護一把隨機的 AES-GCM 金鑰，檔案本體用 AES-GCM 加密，伺服器只收到密文（ADR-001 決定 4）。
+- 收件者登入後，身分驗證服務替他自己的 email 簽發盲化標籤；客戶端拿標籤向任意 t 個機構各取一份碎片。**私鑰只在客戶端組合**，機構看不到 email，檔案 API 與物件儲存看不到任何碎片或私鑰（ADR-001 決定 1、2）。
+- 少於 t 個機構無法還原任何私鑰；最多 n − t 個機構故障時仍能解密。系統不防什麼（身分驗證服務被入侵、dealer、叢集管理員等）寫在 ADR-001 的威脅模型。
+
 ## 開發
 
 ```bash
@@ -68,7 +155,7 @@ docker compose -f deploy/compose/docker-compose.yml stop authority-2
 python deploy/compose/setup.py --github-client-id <Client ID> --github-client-secret-file <存有 secret 的檔案>
 ```
 
-這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改用命令列工具手動驗證，設定檔的 `auth_url` 填 `https://localhost:8443/auth`、`api_url` 填 `https://localhost:8443/api`、機構填 `https://localhost:8443/authority/<i>`，`ca_bundle` 指向 `deploy/compose/secrets/tls.crt`。
+這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改照「快速開始」用命令列工具手動驗證；`setup.py` 產生的 `deploy/compose/client/` 設定不受登入方式影響。
 
 ## 用 kind 在本機跑 Kubernetes
 
@@ -426,13 +513,13 @@ python scripts/preview.py
 
 ## 命令列工具
 
-安裝後會有 `tbibe-vault` 指令（或用 `python -m client.cli`）。設定放在 `~/.tbibe-vault/config.json`，可用 `--home` 或 `TBIBE_VAULT_HOME` 換位置：
+安裝後會有 `tbibe-vault` 指令（或用 `python -m client.cli`）。設定放在一個目錄裡：`--home` 指定的，或 `TBIBE_VAULT_HOME`，都沒有時是 `~/.tbibe-vault`。用 compose 時不必自己寫，`deploy/compose/setup.py` 會產生 `deploy/compose/client/`（已列在 `.gitignore`）。要連別的部署時，`config.json` 長這樣：
 
 ```json
 {
-  "auth_url": "http://localhost:8002",
-  "api_url": "http://localhost:8000",
-  "authorities": {"1": "http://localhost:8001", "2": "http://localhost:8011", "3": "http://localhost:8021"},
+  "auth_url": "https://localhost:8443/auth",
+  "api_url": "https://localhost:8443/api",
+  "authorities": {"1": "https://localhost:8443/authority/1", "2": "https://localhost:8443/authority/2", "3": "https://localhost:8443/authority/3"},
   "public_params": "public.json",
   "ca_bundle": "tls.crt"
 }
@@ -448,7 +535,7 @@ tbibe-vault receive <檔案 id> -o report.pdf
 tbibe-vault logout
 ```
 
-`login` 會開瀏覽器走 GitHub 登入，session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
+`login` 會開瀏覽器登入（GitHub，或開發時的模擬登入頁），session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
 
 ## 量測
 

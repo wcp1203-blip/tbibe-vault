@@ -155,6 +155,33 @@ def generate(
     return settings
 
 
+def write_client_config(directory: Path, client_dir: Path, base: str) -> Path:
+    """Write a `tbibe-vault` home into `client_dir` for the stack behind
+    `base`: config.json, plus copies of the public parameters and the
+    certificate it trusts, all of them public. Only the token the client
+    saves there after `login` is not, so `client_dir` must be git-ignored.
+
+    Run the client with `--home client_dir` or TBIBE_VAULT_HOME=client_dir;
+    nothing is written to the user's own home. Returns config.json's path."""
+    client_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("public.json", "tls.crt"):
+        (client_dir / name).write_bytes((directory / name).read_bytes())
+    # A token from an earlier stack was signed by a session key that no longer
+    # exists; leaving it would only make the next command fail with 401.
+    (client_dir / "token").unlink(missing_ok=True)
+    n = json.loads((directory / "public.json").read_text("ascii"))["n"]
+    config = {
+        "auth_url": f"{base}/auth",
+        "api_url": f"{base}/api",
+        "authorities": {str(i): f"{base}/authority/{i}" for i in range(1, n + 1)},
+        "public_params": "public.json",
+        "ca_bundle": "tls.crt",
+    }
+    path = client_dir / "config.json"
+    path.write_text(json.dumps(config, indent=2) + "\n", "ascii")
+    return path
+
+
 def check_threshold(n: int, t: int) -> None:
     """Refuse a threshold that would let one authority issue keys alone, or
     one that no set of authorities can meet."""

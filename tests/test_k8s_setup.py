@@ -124,3 +124,29 @@ def test_fake_github_sends_browsers_through_the_entry_point(tmp_path):
     objects = {obj["metadata"]["name"]: obj for obj in cluster.key_material_objects(directory)}
     assert objects["oauth"]["data"]["GITHUB_BROWSER_URL"] == "/fake-github"
     assert objects["oauth"]["data"]["GITHUB_WEB_URL"] == "http://fake-github:8000"
+
+
+def test_client_config_loads_and_goes_through_the_entry_point(material, tmp_path):
+    from client import vault
+
+    client_dir = tmp_path / "client"
+    client_dir.mkdir()
+    (client_dir / "token").write_text("stale\n", "ascii")
+    path = keymaterial.write_client_config(material, client_dir, "https://localhost:8443")
+    config = vault.Config.load(path)
+    n = _n(material)
+    assert config.auth_url == "https://localhost:8443/auth"
+    assert config.api_url == "https://localhost:8443/api"
+    expected = {i: f"https://localhost:8443/authority/{i}" for i in range(1, n + 1)}
+    assert config.authorities == expected
+    assert config.public.n == n
+    assert config.verify == str(client_dir / "tls.crt")
+    assert (client_dir / "tls.crt").read_bytes() == (material / "tls.crt").read_bytes()
+    assert not (client_dir / "token").exists(), "a token from an earlier stack was kept"
+    # Only public material: no share, signing key or credential is copied.
+    assert sorted(p.name for p in client_dir.iterdir()) == ["config.json", "public.json", "tls.crt"]
+
+
+def test_compose_client_home_is_git_ignored():
+    ignored = (_DEPLOY.parent / ".gitignore").read_text("utf-8").splitlines()
+    assert "deploy/compose/client/" in ignored

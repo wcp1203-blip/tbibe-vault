@@ -249,6 +249,24 @@ python deploy/k8s/cluster.py up
 
 Secret 不寫成 YAML 檔，不進 repo。`up` 可以重跑：已存在而且內容相同的 Secret 不會動；內容不同時停下來，不會覆蓋。`setup.py` 發現 `deploy/k8s/secrets/` 不是空的就拒絕執行。kubectl 一律指定 `kind-tbibe-vault` context，不會動到你其他的叢集。
 
+#### Secret 的保管（ADR-007）
+
+- **etcd 裡是加密的。** `setup.py` 另外產生 `deploy/k8s/secrets/etcd-encryption.key`（32 bytes）。`up` 建好叢集後、建立任何 Secret 之前，把它寫成 `EncryptionConfiguration` 放進控制平面節點，並在 kube-apiserver 的 static Pod 加上 `--encryption-provider-config`。API server 從此用 `secretbox` 加密 Secret 再寫進 etcd。經由 API 讀到的仍是明文，所以 Pod 與 `kubectl` 都不受影響。
+- **Traefik 只讀得到我們 namespace 的 Secret。** Traefik chart 預設的 ClusterRole 能讀整個叢集的所有 Secret。現在關掉 chart 的 RBAC，改用 `deploy/k8s/traefik-rbac.yaml`：照抄 chart 的規則、拿掉 Secret，再只在 `tbibe-vault` 給一個讀 Secret 的 Role，因為 Gateway 的憑證在那裡。
+- **仍然不防的：** Traefik 讀得到 `tbibe-vault` 裡所有的 Secret，包括各機構的 share（它用 list/watch 監看 Secret，沒辦法只限定一個名稱）；叢集管理員與 `kube-system` 的控制器讀得到所有 Secret；`deploy/k8s/secrets/` 在你的電腦上放著所有的 share 與 etcd 的加密金鑰。理由與正式環境的做法見 ADR-007。
+
+檢查 etcd 裡每個 Secret 都是加密的、經由 API 讀到的 share 和本機檔案相同、叢集裡除了 Traefik 沒有其他 ServiceAccount（`kube-system` 除外）讀得到 share，以及 Traefik 讀不到其他 namespace 的 Secret：
+
+```bash
+python deploy/k8s/check_secrets.py
+```
+
+**重建：** 叢集用完就 `down`，下一次 `up` 用 `deploy/k8s/secrets/` 裡同樣的 share 與加密金鑰重建。2026-12-03 以前建立的金鑰材料沒有 `etcd-encryption.key`，`up` 會自動補一把。已經在跑的舊叢集重跑 `up` 時，會開啟加密，並把現有的 Secret 全部重寫一次，加密後存回 etcd。
+
+**輪換 etcd 的加密金鑰：** 在控制平面節點的 `/etc/kubernetes/encryption/config.yaml` 把新金鑰加在 `keys` 的第一個，等 API server 重啟，再用 `kubectl --context kind-tbibe-vault get secrets -A -o json | kubectl --context kind-tbibe-vault replace -f -` 把所有 Secret 用新金鑰重寫一次，最後移除舊金鑰。kind 叢集通常直接 `down` 再 `up` 比較簡單，這時要先刪掉 `etcd-encryption.key`。share 本身的輪換不在範圍內（ADR-001）。
+
+compose 沒有 etcd，也不做這些：金鑰材料以檔案唯讀掛進各自的容器，維持原樣。
+
 每個金鑰機構是一個副本數 1 的 StatefulSet `authority-<i>`（i 從 1 開始），唯一的 Pod 是 `authority-<i>-0`，只掛自己的 `authority-<i>-share`，也不帶 K8s API 的 token；理由見 ADR-004。`up` 最後會等所有機構 Ready；重跑 `up` 會把機構重啟到剛載入的 image。檢查每個機構的 `/public`、看得到的 Secret，以及刪掉 Pod 後重建的是否還是同一個機構：
 
 ```bash

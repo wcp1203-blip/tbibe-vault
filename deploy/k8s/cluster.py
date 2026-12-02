@@ -19,6 +19,10 @@ from the local files stops it instead of being overwritten. Key material
 for a different number of authorities differs in every share, so changing
 the number means `down` first.
 
+Secrets are encrypted in etcd with secretbox, the key coming from
+`deploy/k8s/secrets/etcd-encryption.key`, and Traefik gets the permissions in
+`deploy/k8s/traefik-rbac.yaml` rather than the chart's (ADR-007).
+
 `down` deletes the cluster. The key material stays in `deploy/k8s/secrets/`,
 so the next `up` recreates the same keys.
 
@@ -38,6 +42,7 @@ import shutil
 import string
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -71,6 +76,20 @@ TRAEFIK_REPO = "https://traefik.github.io/charts"
 TRAEFIK_VERSION = "41.7.1"
 TRAEFIK_VALUES = "deploy/k8s/traefik-values.yaml"
 TRAEFIK_NAMESPACE = "traefik"
+# Traefik's own permissions instead of the chart's (ADR-007): the chart's
+# ClusterRole reads every Secret in the cluster; ours reads Secrets only in
+# our namespace, where the Gateway's certificate is.
+TRAEFIK_RBAC = "deploy/k8s/traefik-rbac.yaml"
+
+# Secrets encrypted in etcd with secretbox (ADR-007): the key from setup.py,
+# an EncryptionConfiguration on the control-plane node, and the API server's
+# static Pod told to read it.
+CONTROL_PLANE = f"{CLUSTER}-control-plane"
+ENCRYPTION_DIR = "/etc/kubernetes/encryption"
+ENCRYPTION_CONFIG = f"{ENCRYPTION_DIR}/config.yaml"
+ENCRYPTION_FLAG = f"--encryption-provider-config={ENCRYPTION_CONFIG}"
+APISERVER_MANIFEST = "/etc/kubernetes/manifests/kube-apiserver.yaml"
+APISERVER_POD = f"kube-apiserver-{CONTROL_PLANE}"
 
 # Monitoring: Prometheus (server and kube-state-metrics) and Grafana, pinned,
 # in their own namespace (ADR-006). The dashboard is a file in the repository
@@ -347,8 +366,106 @@ def _apply_fake_oauth_script() -> None:
     _kubectl("apply", "-f", "-", input=json.dumps(configmap).encode())
 
 
+def encryption_config(key_b64: str) -> str:
+    """The API server's EncryptionConfiguration: Secrets written with
+    secretbox, and still readable if written before (identity)."""
+    return (
+        "apiVersion: apiserver.config.k8s.io/v1\n"
+        "kind: EncryptionConfiguration\n"
+        "resources:\n"
+        "  - resources: [secrets]\n"
+        "    providers:\n"
+        "      - secretbox:\n"
+        "          keys:\n"
+        "            - name: key1\n"
+        f"              secret: {key_b64}\n"
+        "      - identity: {}\n"
+    )
+
+
+def with_encryption(manifest: str) -> str:
+    """kubeadm's kube-apiserver static Pod with the encryption flag and the
+    config's directory mounted read-only. Edited as text, at the three places
+    kubeadm's layout fixes, so that no YAML library rewrites the rest; a
+    layout it does not recognise is refused rather than guessed at."""
+    if ENCRYPTION_FLAG in manifest:
+        return manifest
+    inserts = {
+        "    - kube-apiserver": [f"    - {ENCRYPTION_FLAG}"],
+        "    volumeMounts:": [
+            f"    - mountPath: {ENCRYPTION_DIR}",
+            "      name: encryption-config",
+            "      readOnly: true",
+        ],
+        "  volumes:": [
+            "  - hostPath:",
+            f"      path: {ENCRYPTION_DIR}",
+            "      type: Directory",
+            "    name: encryption-config",
+        ],
+    }
+    out, seen = [], []
+    for line in manifest.splitlines():
+        out.append(line)
+        if line in inserts:
+            out.extend(inserts[line])
+            seen.append(line)
+    if sorted(seen) != sorted(inserts):
+        raise ValueError(f"unexpected kube-apiserver manifest layout; found {seen}")
+    return "\n".join(out) + "\n"
+
+
+def _node(*command: str, input: bytes | None = None, check: bool = True):
+    return _run("docker", "exec", "-i", CONTROL_PLANE, *command, input=input, check=check,
+                quiet=True)  # fmt: skip
+
+
+def _apiserver_encrypting() -> bool:
+    pod = _kubectl(
+        "get", "pod", APISERVER_POD, "-n", "kube-system", "-o", "json", check=False, quiet=True
+    )
+    if pod.returncode != 0:
+        return False
+    spec = json.loads(pod.stdout)
+    command = spec["spec"]["containers"][0].get("command", [])
+    ready = _kubectl("get", "--raw", "/readyz", check=False, quiet=True).returncode == 0
+    return ENCRYPTION_FLAG in command and ready
+
+
+def _enable_etcd_encryption() -> bool:
+    """Make the API server encrypt Secrets in etcd. Returns True when it was
+    switched on now, so Secrets written before can be rewritten encrypted."""
+    key_file = keymaterial.write_etcd_encryption_key(SECRETS)
+    config = encryption_config(key_file.read_text("ascii").strip())
+    manifest = _node("cat", APISERVER_MANIFEST).stdout.decode()
+    if ENCRYPTION_FLAG in manifest:
+        live = _node("cat", ENCRYPTION_CONFIG, check=False).stdout.decode()
+        if live != config:
+            sys.exit(
+                f"the cluster encrypts Secrets with another key than {key_file}; "
+                "python deploy/k8s/cluster.py down first"
+            )
+        print("Secrets in etcd: already encrypted (secretbox)")
+        return False
+    _node("sh", "-c", f"mkdir -p {ENCRYPTION_DIR} && umask 077 && cat > {ENCRYPTION_CONFIG}",
+          input=config.encode("ascii"))  # fmt: skip
+    # Written next to the manifests and moved into place, so the kubelet
+    # never reads a half-written file.
+    _node("sh", "-c", f"cat > /etc/kubernetes/kube-apiserver.yaml.new && "
+          f"mv /etc/kubernetes/kube-apiserver.yaml.new {APISERVER_MANIFEST}",
+          input=with_encryption(manifest).encode("ascii"))  # fmt: skip
+    print("+ API server restarting with Secrets encrypted in etcd (secretbox)", flush=True)
+    deadline = time.monotonic() + 180
+    while not _apiserver_encrypting():
+        if time.monotonic() > deadline:
+            sys.exit("the API server did not come back with encryption enabled")
+        time.sleep(3)
+    return True
+
+
 def _install_gateway_controller() -> None:
     _kubectl("apply", "--server-side", "-f", GATEWAY_API_CRDS)
+    _kubectl("apply", "-f", TRAEFIK_RBAC)
     _run(
         "helm", "upgrade", "--install", "traefik", TRAEFIK_CHART,
         "--repo", TRAEFIK_REPO, "--version", TRAEFIK_VERSION,
@@ -417,6 +534,9 @@ def up(monitoring: bool = True) -> None:
         print(f"cluster {CLUSTER} already exists")
     else:
         _run("kind", "create", "cluster", "--config", KIND_CONFIG, "--wait", "120s")
+    # Before any Secret is created, so a new cluster never has one in etcd
+    # in plain text.
+    newly_encrypted = _enable_etcd_encryption()
 
     for tag, context, dockerfile in IMAGES:
         _run("docker", "build", "-f", dockerfile, "-t", tag, context)
@@ -426,6 +546,12 @@ def up(monitoring: bool = True) -> None:
     _kubectl("apply", "-f", "deploy/k8s/base/namespace.yaml")
     for obj in objects:
         _create_or_check(obj)
+    if existed and newly_encrypted:
+        # A cluster from before ADR-007: rewrite every Secret so etcd holds
+        # it encrypted, as the Kubernetes documentation describes.
+        listed = _kubectl("get", "secrets", "-A", "-o", "json", quiet=True).stdout
+        _kubectl("replace", "-f", "-", input=listed, quiet=True)
+        print("existing Secrets rewritten encrypted")
     _install_gateway_controller()
     _install_storage()
     if monitoring:

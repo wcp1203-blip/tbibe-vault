@@ -20,6 +20,7 @@ and all the keys sit in one directory.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import ipaddress
 import json
@@ -179,6 +180,20 @@ def write_client_config(directory: Path, client_dir: Path, base: str) -> Path:
     }
     path = client_dir / "config.json"
     path.write_text(json.dumps(config, indent=2) + "\n", "ascii")
+    return path
+
+
+ETCD_ENCRYPTION_KEY = "etcd-encryption.key"
+
+
+def write_etcd_encryption_key(directory: Path) -> Path:
+    """Write a fresh 32-byte key, base64, for the API server's `secretbox`
+    encryption of Secrets in etcd (ADR-007). kind only; compose has no etcd.
+    Keeps an existing one: replacing it would leave a running cluster's
+    Secrets unreadable by the next `up`."""
+    path = directory / ETCD_ENCRYPTION_KEY
+    if not path.exists():
+        path.write_text(base64.b64encode(secrets.token_bytes(32)).decode("ascii") + "\n", "ascii")
     return path
 
 

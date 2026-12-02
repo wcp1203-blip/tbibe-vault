@@ -138,6 +138,8 @@ jobs:
               "deploy/k8s/secrets/authority-$i.share"
           done
       - run: python deploy/k8s/check_authorities.py
+      # Secrets encrypted in etcd, and who can read the shares (ADR-007).
+      - run: python deploy/k8s/check_secrets.py
       - run: python deploy/k8s/check_services.py
       - run: python deploy/k8s/check_network.py
       - run: python deploy/k8s/check_gateway.py

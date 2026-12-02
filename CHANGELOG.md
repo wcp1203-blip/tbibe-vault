@@ -19,6 +19,7 @@ v0.6.0 沒有另外發布：階段 6 的安全強化只做了 image 掃描與簽
 ### 變更
 
 - 三個 Python image 在最後一個 stage 執行 `apt-get upgrade`，套用 base image 之後才發布的 Debian 修補，和前端的 `apk upgrade` 一樣（#71）。
+- 四個 Dockerfile 的套件升級那一層以 `UPGRADE_DATE` 為 key，CI 每天重建一次。之前 GitHub Actions 的 build cache 一直沿用舊的那一層，前端的 `apk upgrade` 實際上沒有拿到新修補（#71）。
 - `check_monitoring.py` 改用 `max_over_time` 讀 `/extract` 的計數，最多等 60 秒，smoke test 之後才重啟的機構不會再讓檢查失敗（#71）。
 - 規劃文件改成實際的走向；新增專案總結的開發日誌與本檔。
 

@@ -14,6 +14,11 @@ COPY client client
 RUN pip install ".[services]"
 
 FROM python:3.12-slim
+# The base image is rebuilt only every few weeks, and the image scan (#61)
+# fails on any Debian fix released in between: take those fixes now.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 COPY --from=build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

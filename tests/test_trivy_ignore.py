@@ -71,3 +71,12 @@ def test_frontend_takes_fixes_newer_than_its_base_image():
     users = re.findall(r"^USER (\S+)", dockerfile, re.M)
     assert users[0] == "root" and "apk upgrade" in dockerfile
     assert users[-1] == "101", "runs as the user the Deployment's runAsUser expects"
+
+
+def test_python_images_take_debian_fixes_newer_than_their_base_image():
+    for service in ("api", "auth", "authority"):
+        dockerfile = (ROOT / f"services/{service}/Dockerfile").read_text("utf-8")
+        final_stage = dockerfile.rsplit("\nFROM ", 1)[1]
+        assert "apt-get upgrade" in final_stage, service
+        assert "rm -rf /var/lib/apt/lists/*" in final_stage, service
+        assert re.findall(r"^USER (\S+)", final_stage, re.M)[-1] == "10001", service

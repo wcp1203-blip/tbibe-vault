@@ -562,4 +562,5 @@ python deploy/k8s/measure.py summarize measure.json
 - [ADR-005：K8s 的入口用 Gateway API，實作選 Traefik](docs/adr/005-gateway-api-with-traefik.md)
 - [ADR-006：監控用 prometheus 與 grafana 兩個 chart，放在控制平面節點](docs/adr/006-monitoring-with-prometheus-and-grafana.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
+- [CHANGELOG](CHANGELOG.md)
 - [開發日誌](docs/devlog/)

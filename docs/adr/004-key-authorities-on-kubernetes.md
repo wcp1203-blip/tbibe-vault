@@ -42,5 +42,5 @@
 
 - `check_authorities.py` 驗證：每個 Pod 只看得到自己的 share、沒有 API token、spec 不提到別的 Secret，刪掉 Pod 後重建的是同一個編號、同一份 share。
 - 換機構數 n 要改 dealer 參數、加減 overlay，並更新 Gateway 路由；目前 n = 3、k = 2 是寫死的。
-- 這只防住「一個機構的 Pod 被攻破」。能讀 namespace 裡所有 Secret 的叢集管理員仍然拿得到全部 share（ADR-001 威脅模型）；Secret 的保管方式留給階段 6。
+- 這只防住「一個機構的 Pod 被攻破」。能讀 namespace 裡所有 Secret 的叢集管理員仍然拿得到全部 share（ADR-001 威脅模型）。Secret 的保管方式見 ADR-007。
 - 同一個機構不會同時有兩個 Pod，所以替換的那段時間該機構不在線；k-of-n 的設計允許這件事。

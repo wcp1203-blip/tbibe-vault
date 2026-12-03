@@ -117,8 +117,9 @@ def check_hung_authority() -> None:
     def restarted() -> bool:
         return _restarts(json.loads(kubectl("get", "pod", FROZEN, "-o", "json"))) > restarts
 
-    # Three missed liveness probes 10 s apart, then up to the 30 s grace
-    # period before the frozen process is killed.
+    # Three missed liveness probes 10 s apart, the production settings
+    # unchanged, then the 10 s grace period before the frozen process is
+    # killed.
     wait_until(restarted, f"{FROZEN} to be restarted by its liveness probe", 180)
     def ready_again() -> bool:
         pods = ready_pods("app.kubernetes.io/instance=authority-2")

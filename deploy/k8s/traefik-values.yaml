@@ -8,9 +8,25 @@
 # Traefik only provides the GatewayClass `traefik` and the data plane; the
 # Gateway, HTTPRoutes and Middlewares are ours, in deploy/k8s/base/gateway/.
 
+# Our own RBAC, deploy/k8s/traefik-rbac.yaml: the chart's would let Traefik
+# read every Secret in the cluster (ADR-007).
+rbac:
+  enabled: false
+
 providers:
   kubernetesGateway:
     enabled: true
+    # Watched for routes, Services and the certificate's Secret; the only
+    # namespace our RBAC lets it read Secrets in.
+    namespaces: [tbibe-vault]
+    # The address written to the Gateway's status. By default Traefik copies
+    # it from its own Service in the traefik namespace, which it no longer
+    # watches, and the Gateway then never becomes Programmed. Clients reach
+    # the Gateway at localhost:8443 (kind-config.yaml).
+    statusAddress:
+      hostname: localhost
+      service:
+        enabled: false
   # Only for the Middlewares the HTTPRoutes reference; no IngressRoutes.
   kubernetesCRD:
     enabled: true

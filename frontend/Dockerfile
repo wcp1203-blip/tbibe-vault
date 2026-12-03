@@ -13,6 +13,9 @@ FROM nginxinc/nginx-unprivileged:1.30-alpine
 # nginx.org's repository instead (Alpine's own nginx is another package with
 # the same name). Then back to the unprivileged user the Pod runs as.
 USER root
+# Changes once a day in CI (images.yml), so the build cache cannot keep
+# this upgrade, and its stale packages, forever.
+ARG UPGRADE_DATE
 RUN echo "@nginx https://nginx.org/packages/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main" \
         >> /etc/apk/repositories \
     && sed -i -E 's/^(nginx[^=~<>@]*)[=~<>].*$/\1@nginx/' /etc/apk/world \

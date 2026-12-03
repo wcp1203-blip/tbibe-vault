@@ -1,0 +1,113 @@
+# Traefik's permissions, applied by cluster.py before the chart; the chart's
+# own RBAC is off (traefik-values.yaml, rbac.enabled: false). ADR-007.
+#
+# The chart's ClusterRole (41.7.1, templates/rbac/clusterrole.yaml) grants
+# get/list/watch on every Secret in the cluster. These are its rules for our
+# providers (Gateway API and Traefik CRDs, no Ingress, no Hub) with that one
+# taken out; Secrets come from a Role in our namespace instead, where the
+# Gateway's certificate is. The chart's namespaced mode is no way out: it
+# has no Gateway API rules at all.
+#
+# Traefik still reads every Secret in tbibe-vault, the key authorities'
+# shares included: it lists and watches Secrets, and resourceNames cannot
+# narrow a list. check_secrets.py records that, and checks it reads none
+# anywhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tbibe-vault-traefik
+  labels:
+    app.kubernetes.io/part-of: tbibe-vault
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, nodes, services]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [extensions, networking.k8s.io]
+    resources: [ingressclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources:
+      - ingressroutes
+      - ingressroutetcps
+      - ingressrouteudps
+      - middlewares
+      - middlewaretcps
+      - serverstransports
+      - serverstransporttcps
+      - tlsoptions
+      - tlsstores
+      - traefikservices
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources:
+      - backendtlspolicies
+      - gatewayclasses
+      - gateways
+      - grpcroutes
+      - httproutes
+      - referencegrants
+      - tcproutes
+      - tlsroutes
+    verbs: [get, list, watch]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources:
+      - backendtlspolicies/status
+      - gatewayclasses/status
+      - gateways/status
+      - grpcroutes/status
+      - httproutes/status
+      - tcproutes/status
+      - tlsroutes/status
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tbibe-vault-traefik
+  labels:
+    app.kubernetes.io/part-of: tbibe-vault
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tbibe-vault-traefik
+subjects:
+  - kind: ServiceAccount
+    name: traefik
+    namespace: traefik
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: traefik-secrets
+  namespace: tbibe-vault
+  labels:
+    app.kubernetes.io/part-of: tbibe-vault
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: traefik-secrets
+  namespace: tbibe-vault
+  labels:
+    app.kubernetes.io/part-of: tbibe-vault
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: traefik-secrets
+subjects:
+  - kind: ServiceAccount
+    name: traefik
+    namespace: traefik

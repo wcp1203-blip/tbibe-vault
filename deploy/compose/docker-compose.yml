@@ -72,6 +72,7 @@ services:
       GITHUB_CLIENT_SECRET_FILE: /run/secrets/github_client_secret
       GITHUB_WEB_URL: ${OAUTH_WEB_URL:-https://github.com}
       GITHUB_API_URL: ${OAUTH_API_URL:-https://api.github.com}
+      GITHUB_BROWSER_URL: ${OAUTH_BROWSER_URL:-}
       PUBLIC_URL: https://localhost:8443/auth
       AUTHORITY_COUNT: "3"
     secrets:

@@ -80,18 +80,21 @@ tbibe-vault/
 | 階段 3 身分驗證與前端 | W6 | v0.3.0 |
 | 階段 4 Kubernetes | W7–W9 | v0.4.0 |
 | **階段 5 容錯 demo 與監控** | **W10** | **v0.5.0** |
-| 階段 6 安全強化 | W11 | v0.6.0 |
+| 階段 6 安全強化 | W11 | 不另發版，併入 v1.0.0 |
 | 階段 7 收尾 | W12 | v1.0.0 |
 
 粗體的階段 5 是最低目標：做到這裡就有完整的 K8s 容錯 demo，後面兩個階段是加分。
 
+> **實際走向（2026-12-02 調整）：** 階段 0–5 照計畫完成，v0.5.0 已發布。階段 6 原本決定只做 Trivy 與 cosign；12-03 依指示在 `claude/finish-v1` branch 上補做了 Secret 保管（#63 ADR-007、#64 etcd 加密與 Traefik 權限）。v0.6.0 不另外發布，直接收尾 v1.0.0。下面的清單已依實際狀況勾選，沒做的項目註明原因。
+
 ### 階段 0｜準備（第 1 週）→ v0.0.1
 
-- [ ] 學 Git 基礎：clone、branch、commit、push、PR、merge
-- [ ] 建 repo、開 GitHub Projects 看板、設定 main 分支保護
+- [x] 學 Git 基礎：clone、branch、commit、push、PR、merge
+- [x] 建 repo，每個階段一個 Milestone，每件事一個 issue
+- [ ] 設定 main 分支保護：目前沒有設定（私人 repo 在 GitHub Free 方案下不支援），實際靠「每件事都走 PR、CI 綠了才合併」的習慣維持
 - [x] 把現有 TBIBE 程式整理成 `tbibe/` 套件，補上 pytest 單元測試
 - [x] 第一個 GitHub Actions：PR 時自動跑測試
-- [ ] 寫 ADR-001：系統架構與威脅模型（防的是誰、不防什麼）
+- [x] 寫 ADR-001：系統架構與威脅模型（防的是誰、不防什麼）
 
 ### 階段 1｜核心服務（第 2–3 週）→ v0.1.0「本機可跑」
 
@@ -115,32 +118,32 @@ tbibe-vault/
 
 ### 階段 4｜Kubernetes（第 7–9 週）→ v0.4.0「上 K8s」
 
-- [ ] 本機用 kind 架叢集
-- [ ] API、身分驗證、前端用 Deployment + Service
-- [ ] 金鑰機構用 StatefulSet，每個機構掛自己的 Secret
-- [ ] 物件儲存用 Helm 安裝，搭配 PVC
-- [ ] Gateway API 當入口，NetworkPolicy 限制服務互連
-- [ ] liveness / readiness probe、resource requests / limits
+- [x] 本機用 kind 架叢集
+- [x] API、身分驗證、前端用 Deployment + Service
+- [x] 金鑰機構用 StatefulSet，每個機構掛自己的 Secret
+- [x] 物件儲存用 Helm 安裝，搭配 PVC
+- [x] Gateway API 當入口，NetworkPolicy 限制服務互連
+- [x] liveness / readiness probe、resource requests / limits
 
 ### 階段 5｜容錯 demo 與監控（第 10 週）→ v0.5.0
 
-- [ ] 寫腳本隨機刪掉機構 Pod，驗證剩 t 個時仍能解密
-- [ ] 量測數字：Pod 重建時間、取金鑰延遲隨 t、n 的變化
-- [ ] Prometheus + Grafana 儀表板
-- [ ] 錄 demo 影片
+- [x] 寫腳本隨機刪掉機構 Pod，驗證剩 t 個時仍能解密
+- [x] 量測數字：Pod 重建時間、取金鑰延遲隨 t、n 的變化
+- [x] Prometheus + Grafana 儀表板
+- [ ] ~~錄 demo 影片~~：不做，改成 README「容錯 demo」一節的文字步驟稿與 CI 的實際輸出（#50）
 
 ### 階段 6｜安全強化（第 11 週）→ v0.6.0
 
-- [ ] CI 加 Trivy 掃描，有高風險漏洞就擋下
-- [ ] 用 cosign 簽署 image
-- [ ] Secret 管理方案（例如 Sealed Secrets），寫成 ADR
+- [x] CI 加 Trivy 掃描，有高風險漏洞就擋下
+- [x] 用 cosign 簽署 image
+- [x] Secret 管理方案，寫成 ADR：ADR-007 比較後不用 Sealed Secrets，改成 etcd 靜態加密（secretbox），並把 Traefik 的 Secret 讀取範圍從整個叢集縮到我們的 namespace（#63、#64）。叢集管理員讀得到所有 share 仍是已知限制
 
 ### 階段 7｜收尾（第 12 週）→ v1.0.0
 
-- [ ] README：架構圖、demo GIF、一鍵啟動說明、量測結果
-- [ ] Release notes 與 CHANGELOG
-- [ ] 寫一篇技術文章（Medium 或個人網站）
-- [ ] Pin 到 GitHub 主頁
+- [x] README：架構圖（Mermaid）、快速開始、量測結果（#72）。demo GIF 不做，理由同 demo 影片
+- [x] Release notes 與 CHANGELOG（#73）
+- [x] 寫一篇技術文章：草稿在 `docs/article.md`。發表到 Medium 或個人網站要等論文審查與 repo 公開的狀況（見「注意事項」）
+- [ ] Pin 到 GitHub 主頁：論文接受、repo 公開之後再做（見「注意事項」）
 
 ## 每週固定節奏
 
@@ -169,7 +172,7 @@ tbibe-vault/
 | 問題 | 答案來自 |
 | --- | --- |
 | 金鑰機構為什麼用 StatefulSet 而不是 Deployment？ | 階段 4 的 ADR |
-| key share 怎麼保管？K8s Secret 安全嗎？ | 階段 6 的 ADR |
+| key share 怎麼保管？K8s Secret 安全嗎？ | ADR-007：預設只是 base64；我們加密了 etcd、收緊了 Traefik，並在 CI 列出誰讀得到 share。叢集管理員仍拿得到全部（ADR-001），正式環境要由不同組織各自營運 |
 | 一個 Pod 掛掉時系統發生什麼事？ | 階段 5 的 demo 與量測 |
 | 你的 CI/CD 流程是什麼？ | `.github/workflows/` |
 | 為什麼不用 MinIO 和 ingress-nginx？ | 專案目標一節的選型理由 |

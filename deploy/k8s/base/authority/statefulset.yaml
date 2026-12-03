@@ -26,6 +26,10 @@ spec:
       # compromised authority cannot ask it for other Secrets either.
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Uvicorn drains an /extract, well under a second, and exits on
+      # SIGTERM; the default 30 s only matters for a hung process, which
+      # ignores SIGTERM and is then left running that long before SIGKILL.
+      terminationGracePeriodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

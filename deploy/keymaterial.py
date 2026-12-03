@@ -20,6 +20,7 @@ and all the keys sit in one directory.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import ipaddress
 import json
@@ -39,6 +40,9 @@ N, K = 3, 2
 # Where the identity service reaches the simulated provider; the same
 # service name and port in compose and in the cluster.
 FAKE_OAUTH_URL = "http://fake-github:8000"
+# Browsers reach the simulated provider's sign-in page through the stack's
+# entry point; a path, so it works on whatever address that is.
+FAKE_OAUTH_BROWSER_URL = "/fake-github"
 
 
 def _write_signing_key(directory: Path, filename: str) -> str:
@@ -115,6 +119,7 @@ def _write_github_settings(
         "OAUTH_CLIENT_ID": "fake-github",
         "OAUTH_WEB_URL": FAKE_OAUTH_URL,
         "OAUTH_API_URL": FAKE_OAUTH_URL,
+        "OAUTH_BROWSER_URL": FAKE_OAUTH_BROWSER_URL,
     }
 
 
@@ -149,6 +154,47 @@ def generate(
     settings |= {"S3_ACCESS_KEY": access_key, "S3_SECRET_KEY": secret_key}
     settings |= _write_github_settings(directory, github_client_id, github_client_secret_file)
     return settings
+
+
+def write_client_config(directory: Path, client_dir: Path, base: str) -> Path:
+    """Write a `tbibe-vault` home into `client_dir` for the stack behind
+    `base`: config.json, plus copies of the public parameters and the
+    certificate it trusts, all of them public. Only the token the client
+    saves there after `login` is not, so `client_dir` must be git-ignored.
+
+    Run the client with `--home client_dir` or TBIBE_VAULT_HOME=client_dir;
+    nothing is written to the user's own home. Returns config.json's path."""
+    client_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("public.json", "tls.crt"):
+        (client_dir / name).write_bytes((directory / name).read_bytes())
+    # A token from an earlier stack was signed by a session key that no longer
+    # exists; leaving it would only make the next command fail with 401.
+    (client_dir / "token").unlink(missing_ok=True)
+    n = json.loads((directory / "public.json").read_text("ascii"))["n"]
+    config = {
+        "auth_url": f"{base}/auth",
+        "api_url": f"{base}/api",
+        "authorities": {str(i): f"{base}/authority/{i}" for i in range(1, n + 1)},
+        "public_params": "public.json",
+        "ca_bundle": "tls.crt",
+    }
+    path = client_dir / "config.json"
+    path.write_text(json.dumps(config, indent=2) + "\n", "ascii")
+    return path
+
+
+ETCD_ENCRYPTION_KEY = "etcd-encryption.key"
+
+
+def write_etcd_encryption_key(directory: Path) -> Path:
+    """Write a fresh 32-byte key, base64, for the API server's `secretbox`
+    encryption of Secrets in etcd (ADR-007). kind only; compose has no etcd.
+    Keeps an existing one: replacing it would leave a running cluster's
+    Secrets unreadable by the next `up`."""
+    path = directory / ETCD_ENCRYPTION_KEY
+    if not path.exists():
+        path.write_text(base64.b64encode(secrets.token_bytes(32)).decode("ascii") + "\n", "ascii")
+    return path
 
 
 def check_threshold(n: int, t: int) -> None:

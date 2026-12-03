@@ -4,6 +4,93 @@
 
 > 研究原型，未經安全稽核，請勿用於正式環境。
 
+## 快速開始
+
+需要 Python 3.11 以上、Docker（要在執行中）與 Git Bash 或任何 POSIX shell。從乾淨的 clone 開始，先安裝本專案：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate      # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[client,dev]"
+```
+
+產生開發用的金鑰材料，啟動 3 個金鑰機構（門檻 2）、身分驗證服務、檔案 API、網頁前端、物件儲存與 Nginx：
+
+```bash
+python deploy/compose/setup.py
+docker compose -f deploy/compose/docker-compose.yml up --build --wait
+```
+
+瀏覽器打開 <https://localhost:8443>（自簽憑證，瀏覽器會警告，選擇繼續），按登入，輸入 `alice`，就以 `alice@example.com` 登入。這是模擬登入，任何人都能登入成任何人，只供開發用（見「登入方式」）。
+
+接著用命令列工具，讓 bob 寄一個檔案給 alice。`setup.py` 已經在 `deploy/compose/client/` 產生了命令列工具的設定，指向它，不會寫到你的家目錄：
+
+```bash
+export TBIBE_VAULT_HOME=deploy/compose/client   # PowerShell: $env:TBIBE_VAULT_HOME = "deploy/compose/client"
+tbibe-vault login                                # 瀏覽器打開登入頁，輸入 bob
+echo "only alice can read this" > note.txt
+tbibe-vault send note.txt --to alice@example.com
+```
+
+換 alice 登入，列出寄給她的檔案，用 `list` 印出的 id 收下並解密：
+
+```bash
+tbibe-vault logout
+tbibe-vault login                                # 這次輸入 alice
+tbibe-vault list
+tbibe-vault receive <檔案 id> -o received.txt
+```
+
+`receive` 向各機構取私鑰碎片，在本機組合私鑰後解密；伺服器端看不到私鑰，也看不到檔案內容。停掉一個機構，剩下 2 個，仍然達到門檻，再收一次照樣成功；再停一個就低於門檻，取不到金鑰：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml stop authority-2
+tbibe-vault receive <檔案 id> -o received-again.txt
+```
+
+結束後停掉整套服務：
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml down
+```
+
+要在 Kubernetes 上跑同一套、看容錯 demo 與監控儀表板，見「用 kind 在本機跑 Kubernetes」與「容錯 demo」。
+
+## 架構
+
+```mermaid
+flowchart LR
+    subgraph client["使用者的電腦"]
+        cli["命令列工具 tbibe-vault<br/>加密、組合私鑰、解密"]
+        browser["瀏覽器<br/>登入、列出與下載密文"]
+    end
+
+    subgraph stack["伺服器端（compose 或 kind）"]
+        gw["入口<br/>Nginx / Gateway API + Traefik<br/>TLS、限流、大小上限"]
+        auth["身分驗證服務（ICA）<br/>GitHub OAuth、簽盲化標籤"]
+        api["檔案 API<br/>只經手密文"]
+        store[("物件儲存<br/>SeaweedFS")]
+        subgraph authorities["n 個金鑰機構，各持一份 share"]
+            a1["機構 1"]
+            a2["機構 2"]
+            an["機構 n"]
+        end
+    end
+
+    cli -- HTTPS --> gw
+    browser -- HTTPS --> gw
+    gw --> auth
+    gw --> api
+    gw --> a1
+    gw --> a2
+    gw --> an
+    api --> store
+```
+
+- 寄件者用收件者的 email 加密：IBE 保護一把隨機的 AES-GCM 金鑰，檔案本體用 AES-GCM 加密，伺服器只收到密文（ADR-001 決定 4）。
+- 收件者登入後，身分驗證服務替他自己的 email 簽發盲化標籤；客戶端拿標籤向任意 t 個機構各取一份碎片。**私鑰只在客戶端組合**，機構看不到 email，檔案 API 與物件儲存看不到任何碎片或私鑰（ADR-001 決定 1、2）。
+- 少於 t 個機構無法還原任何私鑰；最多 n − t 個機構故障時仍能解密。系統不防什麼（身分驗證服務被入侵、dealer、叢集管理員等）寫在 ADR-001 的威脅模型。
+
 ## 開發
 
 ```bash
@@ -58,7 +145,9 @@ docker compose -f deploy/compose/docker-compose.yml stop authority-2
 
 ### 登入方式
 
-`setup.py` 不帶參數時，登入走模擬的 OAuth 提供者（`deploy/compose/fake_github.py`）：它不驗證任何東西，任何人都能以任何身分登入，只給 smoke test 與 CI 用。它只在 compose 的 `fake-github` profile 下啟動，只在內部網路上，也不會進任何 image。
+`setup.py` 不帶參數時，登入走模擬的 OAuth 提供者（`deploy/compose/fake_github.py`）：它不驗證任何東西，任何人都能以任何身分登入，只供開發、smoke test 與 CI 使用。它只在 compose 的 `fake-github` profile 下啟動，也不會進任何 image。
+
+登入時（網頁上按登入，或 `tbibe-vault login` 打開的瀏覽器）會看到它的登入頁，輸入一個名字（小寫英數字），例如 `alice`，就以 `alice@example.com` 登入；換個名字就是另一個人。入口只對外開放這一頁（`/fake-github/login/oauth/authorize`），換 token 與讀 email 只在內部網路上，由身分驗證服務直接呼叫。
 
 要用真的 GitHub 登入，另建一個 OAuth App，callback URL 填 `https://localhost:8443/auth/callback`，然後：
 
@@ -66,7 +155,7 @@ docker compose -f deploy/compose/docker-compose.yml stop authority-2
 python deploy/compose/setup.py --github-client-id <Client ID> --github-client-secret-file <存有 secret 的檔案>
 ```
 
-這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改用命令列工具手動驗證，設定檔的 `auth_url` 填 `https://localhost:8443/auth`、`api_url` 填 `https://localhost:8443/api`、機構填 `https://localhost:8443/authority/<i>`，`ca_bundle` 指向 `deploy/compose/secrets/tls.crt`。
+這時 smoke test 無法執行（它沒辦法替你按 GitHub 的授權），改照「快速開始」用命令列工具手動驗證；`setup.py` 產生的 `deploy/compose/client/` 設定不受登入方式影響。
 
 ## 用 kind 在本機跑 Kubernetes
 
@@ -104,7 +193,7 @@ kubectl --context kind-tbibe-vault -n tbibe-vault scale statefulset authority-2 
 
 只刪 Pod 不夠：StatefulSet 幾秒內就會補一個回來。
 
-CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`，用 3 個機構（門檻 2）和 5 個機構（門檻 3）各跑一次。以下是每一部分的細節。
+CI 的 `kind` job 就是照這幾步從零建叢集，加上下面各個 `check_*.py`，用 3 個機構（門檻 2）和 5 個機構（門檻 3）各跑一次。PR 只改到叢集以外的檔案時只跑 3 個機構的那一組，main 上兩組都跑。CI 先用 layer cache 建好四個 image，再以 `cluster.py up --prebuilt` 直接載入叢集，不在 `up` 裡重新 build。以下是每一部分的細節。
 
 ### 金鑰材料與叢集
 
@@ -160,6 +249,24 @@ python deploy/k8s/cluster.py up
 
 Secret 不寫成 YAML 檔，不進 repo。`up` 可以重跑：已存在而且內容相同的 Secret 不會動；內容不同時停下來，不會覆蓋。`setup.py` 發現 `deploy/k8s/secrets/` 不是空的就拒絕執行。kubectl 一律指定 `kind-tbibe-vault` context，不會動到你其他的叢集。
 
+#### Secret 的保管（ADR-007）
+
+- **etcd 裡是加密的。** `setup.py` 另外產生 `deploy/k8s/secrets/etcd-encryption.key`（32 bytes）。`up` 建好叢集後、建立任何 Secret 之前，把它寫成 `EncryptionConfiguration` 放進控制平面節點，並在 kube-apiserver 的 static Pod 加上 `--encryption-provider-config`。API server 從此用 `secretbox` 加密 Secret 再寫進 etcd。經由 API 讀到的仍是明文，所以 Pod 與 `kubectl` 都不受影響。
+- **Traefik 只讀得到我們 namespace 的 Secret。** Traefik chart 預設的 ClusterRole 能讀整個叢集的所有 Secret。現在關掉 chart 的 RBAC，改用 `deploy/k8s/traefik-rbac.yaml`：照抄 chart 的規則、拿掉 Secret，再只在 `tbibe-vault` 給一個讀 Secret 的 Role，因為 Gateway 的憑證在那裡。
+- **仍然不防的：** Traefik 讀得到 `tbibe-vault` 裡所有的 Secret，包括各機構的 share（它用 list/watch 監看 Secret，沒辦法只限定一個名稱）；叢集管理員與 `kube-system` 的控制器讀得到所有 Secret；`deploy/k8s/secrets/` 在你的電腦上放著所有的 share 與 etcd 的加密金鑰。理由與正式環境的做法見 ADR-007。
+
+檢查 etcd 裡每個 Secret 都是加密的、經由 API 讀到的 share 和本機檔案相同、叢集裡除了 Traefik 沒有其他 ServiceAccount（`kube-system` 除外）讀得到 share，以及 Traefik 讀不到其他 namespace 的 Secret：
+
+```bash
+python deploy/k8s/check_secrets.py
+```
+
+**重建：** 叢集用完就 `down`，下一次 `up` 用 `deploy/k8s/secrets/` 裡同樣的 share 與加密金鑰重建。2026-12-03 以前建立的金鑰材料沒有 `etcd-encryption.key`，`up` 會自動補一把。已經在跑的舊叢集重跑 `up` 時，會開啟加密，並把現有的 Secret 全部重寫一次，加密後存回 etcd。
+
+**輪換 etcd 的加密金鑰：** 在控制平面節點的 `/etc/kubernetes/encryption/config.yaml` 把新金鑰加在 `keys` 的第一個，等 API server 重啟，再用 `kubectl --context kind-tbibe-vault get secrets -A -o json | kubectl --context kind-tbibe-vault replace -f -` 把所有 Secret 用新金鑰重寫一次，最後移除舊金鑰。kind 叢集通常直接 `down` 再 `up` 比較簡單，這時要先刪掉 `etcd-encryption.key`。share 本身的輪換不在範圍內（ADR-001）。
+
+compose 沒有 etcd，也不做這些：金鑰材料以檔案唯讀掛進各自的容器，維持原樣。
+
 每個金鑰機構是一個副本數 1 的 StatefulSet `authority-<i>`（i 從 1 開始），唯一的 Pod 是 `authority-<i>-0`，只掛自己的 `authority-<i>-share`，也不帶 K8s API 的 token；理由見 ADR-004。`up` 最後會等所有機構 Ready；重跑 `up` 會把機構重啟到剛載入的 image。檢查每個機構的 `/public`、看得到的 Secret，以及刪掉 Pod 後重建的是否還是同一個機構：
 
 ```bash
@@ -196,6 +303,7 @@ namespace 裡預設拒絕所有進入的連線，我們自己的工作負載也�
 | 檔案 API、身分驗證服務 | 叢集的 DNS | 53 |
 | 身分驗證服務 | 叢集外的 HTTPS（GitHub；不含私有網段） | 443 |
 | 身分驗證服務 | 模擬的 OAuth 提供者（只在 fake-oauth 設定裡） | 8000 |
+| Gateway | 模擬的 OAuth 提供者的登入頁（只在 fake-oauth 設定裡） | 8000 |
 | 物件儲存 | 自己（經由自己的 Service） | 全部 |
 | Prometheus（`monitoring` namespace） | 檔案 API、身分驗證服務、各金鑰機構的 `/metrics` | 9100 |
 
@@ -423,13 +531,13 @@ python scripts/preview.py
 
 ## 命令列工具
 
-安裝後會有 `tbibe-vault` 指令（或用 `python -m client.cli`）。設定放在 `~/.tbibe-vault/config.json`，可用 `--home` 或 `TBIBE_VAULT_HOME` 換位置：
+安裝後會有 `tbibe-vault` 指令（或用 `python -m client.cli`）。設定放在一個目錄裡：`--home` 指定的，或 `TBIBE_VAULT_HOME`，都沒有時是 `~/.tbibe-vault`。用 compose 時不必自己寫，`deploy/compose/setup.py` 會產生 `deploy/compose/client/`（已列在 `.gitignore`）。要連別的部署時，`config.json` 長這樣：
 
 ```json
 {
-  "auth_url": "http://localhost:8002",
-  "api_url": "http://localhost:8000",
-  "authorities": {"1": "http://localhost:8001", "2": "http://localhost:8011", "3": "http://localhost:8021"},
+  "auth_url": "https://localhost:8443/auth",
+  "api_url": "https://localhost:8443/api",
+  "authorities": {"1": "https://localhost:8443/authority/1", "2": "https://localhost:8443/authority/2", "3": "https://localhost:8443/authority/3"},
   "public_params": "public.json",
   "ca_bundle": "tls.crt"
 }
@@ -445,7 +553,7 @@ tbibe-vault receive <檔案 id> -o report.pdf
 tbibe-vault logout
 ```
 
-`login` 會開瀏覽器走 GitHub 登入，session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
+`login` 會開瀏覽器登入（GitHub，或開發時的模擬登入頁），session token 存在設定目錄的 `token` 檔，效期內不用重新登入。`receive` 向各機構取碎片後在記憶體裡組合私鑰並解密，私鑰不會寫到磁碟。
 
 ## 量測
 
@@ -471,5 +579,7 @@ python deploy/k8s/measure.py summarize measure.json
 - [ADR-004：金鑰機構在 K8s 上，每個機構各一個 StatefulSet](docs/adr/004-key-authorities-on-kubernetes.md)
 - [ADR-005：K8s 的入口用 Gateway API，實作選 Traefik](docs/adr/005-gateway-api-with-traefik.md)
 - [ADR-006：監控用 prometheus 與 grafana 兩個 chart，放在控制平面節點](docs/adr/006-monitoring-with-prometheus-and-grafana.md)
+- [ADR-007：key share 與其他 Secret 的保管方式](docs/adr/007-secrets.md)
 - [TB-IBE 協定規格](docs/spec/01-tbibe-spec.md)
+- [CHANGELOG](CHANGELOG.md)
 - [開發日誌](docs/devlog/)

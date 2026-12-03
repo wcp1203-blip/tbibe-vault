@@ -10,8 +10,9 @@ them a user needs to get a key from (default 3 and 2, as in compose); `t` is
 at least 2, so no single authority can issue a key. `cluster.py up` deploys
 as many authorities as the key material has shares.
 
-Writes the key material (see `deploy/keymaterial.py`) and `settings.json`
-into `deploy/k8s/secrets/`, which is git-ignored. Nothing is sent to the
+Writes the key material (see `deploy/keymaterial.py`), `settings.json` and
+`etcd-encryption.key`, the key the API server encrypts Secrets in etcd with
+(ADR-007), into `deploy/k8s/secrets/`, which is git-ignored. Nothing is sent to the
 cluster here: `cluster.py up` turns these files into Secrets and ConfigMaps,
 so a recreated cluster gets the same keys.
 
@@ -46,6 +47,7 @@ def main() -> None:
     except FileExistsError as exc:
         sys.exit(str(exc))
     SETTINGS.write_text(json.dumps(settings, indent=2) + "\n", "ascii")
+    keymaterial.write_etcd_encryption_key(SECRETS)
     keymaterial.report(SECRETS, settings, CALLBACK_URL)
 
 

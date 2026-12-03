@@ -16,6 +16,8 @@ dist/
 *.key
 *.pem
 secrets/
+# The command line's home from deploy/compose/setup.py: holds the session token
+deploy/compose/client/
 
 # Editor / OS
 .vscode/

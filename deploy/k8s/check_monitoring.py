@@ -137,9 +137,18 @@ def check_labels() -> None:
     print(f"{len(series)} series from our services; no identity or file id in any label")
 
 
+# The smoke test ran moments ago: give Prometheus a few scrapes to see it.
+# Taken with max_over_time per series: an authority that restarted since (a
+# slow runner can fail its liveness probe) counts from 0 again, and the
+# shares it issued before must still count.
+ISSUED = 'sum(max_over_time(authority_extract_total{outcome="issued"}[15m]))'
+
+
 def check_traffic() -> None:
-    issued = _scalar('sum(authority_extract_total{outcome="issued"})')
-    assert issued and issued > 0, "no /extract share issued is recorded"
+    wait_until(
+        lambda: (_scalar(ISSUED) or 0) > 0, "an /extract share issued to be recorded", timeout=60
+    )
+    issued = _scalar(ISSUED)
     routes = _query('sum by (router) (traefik_router_requests_total{router=~".*authority.*"})')
     assert routes, "the Gateway's requests to the authorities are not recorded"
     print(f"{issued:.0f} shares issued; Gateway counts for {len(routes)} authority routes")

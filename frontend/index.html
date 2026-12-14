@@ -3,45 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>TB-IBE Vault</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1>TB-IBE Vault</h1>
-    <div id="account" hidden>
-      <span id="identity"></span>
-      <button id="logout" type="button">登出</button>
+  <a class="skip" href="#main">跳到主要內容</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M7 10V7a5 5 0 0 1 10 0v3"/>
+          <rect x="4" y="10" width="16" height="11" rx="2.5"/>
+          <path d="M12 14.5v3"/>
+        </svg>
+        <span>TB-IBE Vault</span>
+      </a>
+      <div id="account" class="account" hidden>
+        <span class="account-label">已登入</span>
+        <span id="identity" class="identity"></span>
+        <button id="logout" class="button" type="button">登出</button>
+      </div>
     </div>
   </header>
 
-  <main>
-    <p id="loading">載入中…</p>
+  <main id="main" tabindex="-1">
+    <div id="loading" class="state" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>載入中…</span>
+    </div>
 
-    <section id="signed-out" hidden>
-      <p>加密檔案分享：寄件者用你的 email 加密，只有你能解開。登入後可以看到寄給你的檔案。</p>
-      <a class="primary" href="/auth/login">用 GitHub 登入</a>
-      <p class="note">只會讀取你 GitHub 帳號已驗證的主要 email，用來確認哪些檔案是寄給你的。</p>
-    </section>
-
-    <section id="signed-in" hidden>
-      <div class="notice">
-        <strong>這個網頁不會解密檔案。</strong>
-        這裡下載到的是密文。解密要用命令列工具 <code>tbibe-vault</code>：它向各個金鑰機構取得私鑰碎片，在你的電腦上組合私鑰並解密，私鑰不會經過任何伺服器，也不會經過瀏覽器。
+    <section id="signed-out" class="welcome" hidden aria-labelledby="welcome-title">
+      <div class="card hero">
+        <h1 id="welcome-title">加密檔案分享，只有收件者解得開</h1>
+        <p class="lead">寄件者用你的 email 加密檔案。登入後，你會看到寄給你的檔案，並拿到在自己電腦上解密的指令。</p>
+        <a class="button primary large" href="/auth/login">
+          <svg class="icon fill" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+          </svg>
+          用 GitHub 登入
+        </a>
+        <p class="note">只會讀取你 GitHub 帳號已驗證的主要 email，用來確認哪些檔案是寄給你的。</p>
       </div>
 
-      <h2>寄給你的檔案</h2>
-      <p id="empty" hidden>目前沒有寄給你的檔案。</p>
-      <table id="files" hidden>
+      <h2>怎麼運作</h2>
+      <ol class="flow">
+        <li>
+          <span class="flow-step" aria-hidden="true">1</span>
+          <div><strong>寄件者加密</strong><p>用命令列工具以你的 email 加密檔案，上傳的只有密文。</p></div>
+        </li>
+        <li>
+          <span class="flow-step" aria-hidden="true">2</span>
+          <div><strong>你登入查看</strong><p>用 GitHub 登入這個網頁，看到寄給你的檔案並下載密文。</p></div>
+        </li>
+        <li>
+          <span class="flow-step" aria-hidden="true">3</span>
+          <div><strong>在自己電腦解密</strong><p>命令列工具向各金鑰機構取得私鑰碎片，在本機組合私鑰後解密。</p></div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="signed-in" hidden aria-labelledby="files-title">
+      <div class="notice" role="note">
+        <svg class="icon notice-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3 3.5 6.5v5.2c0 4.7 3.6 8.4 8.5 9.3 4.9-.9 8.5-4.6 8.5-9.3V6.5L12 3z"/>
+          <path d="M12 8v5M12 16.5v.01"/>
+        </svg>
+        <div>
+          <strong>這個網頁不會解密檔案。</strong>
+          這裡下載到的是密文。解密要用命令列工具 <code>tbibe-vault</code>：它向各個金鑰機構取得私鑰碎片，在你的電腦上組合私鑰並解密，私鑰不會經過任何伺服器，也不會經過瀏覽器。
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h2 id="files-title">寄給你的檔案 <span id="count" class="count" hidden></span></h2>
+        <button id="refresh" class="button" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
+            <path d="M20 4v5h-5"/>
+          </svg>
+          重新整理
+        </button>
+      </div>
+
+      <div id="empty" class="card empty" hidden>
+        <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 13h5l1.5 2.5h5L16 13h5"/>
+          <path d="M5.5 5h13L21 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5V13L5.5 5z"/>
+        </svg>
+        <p><strong>目前沒有寄給你的檔案。</strong></p>
+        <p class="note">別人用你的 email 寄出檔案後，按「重新整理」就會出現在這裡。</p>
+      </div>
+
+      <table id="files" class="files" hidden>
+        <caption class="visually-hidden">寄給你的檔案，最新的在最上面</caption>
         <thead>
-          <tr><th>上傳時間</th><th>大小</th><th>解密指令</th><th></th></tr>
+          <tr>
+            <th scope="col">檔案</th>
+            <th scope="col">上傳時間</th>
+            <th scope="col" class="num">大小</th>
+            <th scope="col">解密指令</th>
+            <th scope="col"><span class="visually-hidden">下載</span></th>
+          </tr>
         </thead>
         <tbody></tbody>
       </table>
 
       <h2>怎麼解密</h2>
-      <ol>
+      <ol class="steps">
         <li>安裝命令列工具並寫好設定檔（見專案 README 的「命令列工具」）。</li>
         <li>執行 <code>tbibe-vault login</code>，用同一個 GitHub 帳號登入。</li>
         <li>複製上表的解密指令執行，把 <code>-o</code> 後面換成你要的檔名。</li>
@@ -49,7 +120,13 @@
       <p class="note">要寄檔案給別人：<code>tbibe-vault send 檔案 --to 對方的 email</code></p>
     </section>
 
-    <p id="error" hidden></p>
+    <div id="error" class="card error" role="alert" hidden>
+      <p><strong>無法載入</strong></p>
+      <p id="error-message" class="note"></p>
+      <button id="retry" class="button" type="button">再試一次</button>
+    </div>
+
+    <p id="toast" class="visually-hidden" aria-live="polite"></p>
   </main>
 </body>
 </html>
